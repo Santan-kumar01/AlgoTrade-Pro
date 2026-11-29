@@ -72,16 +72,53 @@ async def test_connection_manager_connect_and_disconnect():
 
 
 @pytest.mark.asyncio
+async def test_connection_manager_subscription_state_semantics():
+    """Verify None means all, set() means none, and non-empty set filters specifically."""
+    manager = ConnectionManager()
+    mock_ws = AsyncMock()
+
+    await manager.connect(mock_ws)
+    # Default is None -> all symbols
+    assert manager.active_connections[mock_ws] is None
+
+    # Subscribe to specific symbols
+    manager.subscribe(mock_ws, ["btc", "eth"])
+    assert manager.active_connections[mock_ws] == {"BTC", "ETH"}
+
+    # Add another symbol
+    manager.subscribe(mock_ws, ["SOL"])
+    assert manager.active_connections[mock_ws] == {"BTC", "ETH", "SOL"}
+
+    # Selective unsubscribe
+    remaining = manager.unsubscribe(mock_ws, ["BTC"])
+    assert remaining == {"ETH", "SOL"}
+    assert manager.active_connections[mock_ws] == {"ETH", "SOL"}
+
+    # Full unsubscribe (no symbols) -> set() (none)
+    empty = manager.unsubscribe(mock_ws, None)
+    assert empty == set()
+    assert manager.active_connections[mock_ws] == set()
+
+    # Re-subscribe to all via wildcard
+    all_sub = manager.subscribe(mock_ws, ["*"])
+    assert all_sub is None
+    assert manager.active_connections[mock_ws] is None
+
+
+@pytest.mark.asyncio
 async def test_connection_manager_subscription_filtering():
     """Verify broadcast_tick only delivers to clients subscribed to the tick's symbol."""
     manager = ConnectionManager()
     ws_btc = AsyncMock()
     ws_eth = AsyncMock()
     ws_all = AsyncMock()
+    ws_muted = AsyncMock()
 
     await manager.connect(ws_btc, symbols=["BTC"])
     await manager.connect(ws_eth, symbols=["ETH"])
     await manager.connect(ws_all, symbols=None)
+    await manager.connect(ws_muted, symbols=["BTC"])
+    manager.unsubscribe(ws_muted, None)  # Muted -> set()
 
     btc_tick = {"type": "price_update", "symbol": "BTC", "price": "65100.00"}
     await manager.broadcast_tick(btc_tick)
@@ -89,6 +126,7 @@ async def test_connection_manager_subscription_filtering():
     ws_btc.send_json.assert_awaited_once_with(btc_tick)
     ws_all.send_json.assert_awaited_once_with(btc_tick)
     ws_eth.send_json.assert_not_awaited()
+    ws_muted.send_json.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -118,7 +156,7 @@ async def test_connection_manager_broadcast_simulated_ticks_cancellation():
     task = asyncio.create_task(manager.broadcast_simulated_price_ticks(interval_seconds=0.01))
     await asyncio.sleep(0.03)
     task.cancel()
-    await task  # Should complete cleanly without raising CancelledError out of loop
+    await task
 
 
 def test_websocket_endpoint_connection_and_handshake():
@@ -136,7 +174,7 @@ def test_websocket_endpoint_ping_pong():
     """Verify client ping triggers pong response with timestamp."""
     client = TestClient(app)
     with client.websocket_connect("/ws/prices") as websocket:
-        _ = websocket.receive_json()  # Consume initial connected message
+        _ = websocket.receive_json()
 
         websocket.send_json({"type": "ping"})
         response = websocket.receive_json()
@@ -158,7 +196,7 @@ def test_websocket_endpoint_get_prices():
 
 
 def test_websocket_endpoint_subscribe_and_unsubscribe():
-    """Verify client can change symbol subscription filters."""
+    """Verify client can change symbol subscription filters and unsubscribe."""
     client = TestClient(app)
     with client.websocket_connect("/ws/prices") as websocket:
         _ = websocket.receive_json()
@@ -168,37 +206,264 @@ def test_websocket_endpoint_subscribe_and_unsubscribe():
         sub_resp = websocket.receive_json()
         assert sub_resp["type"] == "subscribed"
         assert sub_resp["symbols"] == ["BTC", "SOL"]
+        assert "Subscribed to" in sub_resp["message"]
 
-        # Unsubscribe to receive all
+        # Full unsubscribe (no symbols provided)
         websocket.send_json({"type": "unsubscribe"})
         unsub_resp = websocket.receive_json()
         assert unsub_resp["type"] == "unsubscribed"
+        assert unsub_resp["symbols"] == []
+        assert unsub_resp["message"] == "Unsubscribed from all price updates."
 
 
-def test_websocket_endpoint_invalid_json():
-    """Verify server returns error for malformed JSON payload."""
+def test_websocket_selective_unsubscribe_leaves_other_symbols_active():
+    """Verify selective unsubscription removes only target symbols and keeps others active."""
     client = TestClient(app)
     with client.websocket_connect("/ws/prices") as websocket:
         _ = websocket.receive_json()
 
-        websocket.send_text("INVALID_NON_JSON")
-        err_resp = websocket.receive_json()
-        assert err_resp["type"] == "error"
-        assert "Invalid JSON" in err_resp["message"]
+        # Subscribe to BTC and ETH
+        websocket.send_json({"type": "subscribe", "symbols": ["BTC", "ETH"]})
+        sub_resp = websocket.receive_json()
+        assert sub_resp["symbols"] == ["BTC", "ETH"]
+
+        # Selectively unsubscribe BTC
+        websocket.send_json({"type": "unsubscribe", "symbols": ["BTC"]})
+        unsub_resp = websocket.receive_json()
+        assert unsub_resp["type"] == "unsubscribed"
+        assert unsub_resp["unsubscribed_symbols"] == ["BTC"]
+        assert unsub_resp["active_subscriptions"] == ["ETH"]
+        assert "Unsubscribed from BTC" in unsub_resp["message"]
+
+        # Broadcast ETH tick -> client receives it
+        eth_tick = {
+            "type": "price_update",
+            "symbol": "ETH",
+            "price": "3550.00",
+            "currency": "USD",
+            "change_pct": 1.42,
+            "timestamp": "2026-11-29T14:00:00Z",
+        }
+        asyncio.run(price_manager.broadcast_tick(eth_tick))
+        received_tick = websocket.receive_json()
+        assert received_tick["symbol"] == "ETH"
+        assert received_tick["price"] == "3550.00"
+
+        # Broadcast BTC tick -> client does NOT receive it
+        btc_tick = {
+            "type": "price_update",
+            "symbol": "BTC",
+            "price": "65500.00",
+            "currency": "USD",
+            "change_pct": 0.75,
+            "timestamp": "2026-11-29T14:00:01Z",
+        }
+        asyncio.run(price_manager.broadcast_tick(btc_tick))
+
+        # Ping server to confirm queue has no BTC tick and pong arrives directly
+        websocket.send_json({"type": "ping"})
+        pong_resp = websocket.receive_json()
+        assert pong_resp["type"] == "pong"
 
 
-def test_websocket_endpoint_unknown_type_and_invalid_symbols():
-    """Verify server handles invalid message structure gracefully."""
+def test_websocket_full_unsubscribe_stops_all_ticks():
+    """Verify full unsubscribe mutes all price tick broadcasts while connection stays open."""
     client = TestClient(app)
     with client.websocket_connect("/ws/prices") as websocket:
         _ = websocket.receive_json()
 
-        websocket.send_json({"type": "invalid_command_xyz"})
-        err_resp = websocket.receive_json()
-        assert err_resp["type"] == "error"
-        assert "Unknown message type" in err_resp["message"]
+        # Unsubscribe completely
+        websocket.send_json({"type": "unsubscribe"})
+        unsub_resp = websocket.receive_json()
+        assert unsub_resp["type"] == "unsubscribed"
+        assert unsub_resp["symbols"] == []
+        assert unsub_resp["message"] == "Unsubscribed from all price updates."
 
+        # Broadcast ticks for multiple symbols
+        for sym in ["BTC", "ETH", "AAPL"]:
+            tick = {
+                "type": "price_update",
+                "symbol": sym,
+                "price": "100.00",
+                "currency": "USD",
+                "change_pct": 0.0,
+                "timestamp": "2026-11-29T14:00:00Z",
+            }
+            asyncio.run(price_manager.broadcast_tick(tick))
+
+        # Verify no ticks were queued by sending ping and receiving pong immediately
+        websocket.send_json({"type": "ping"})
+        pong_resp = websocket.receive_json()
+        assert pong_resp["type"] == "pong"
+
+
+def test_websocket_subscribe_to_all_wildcard():
+    """Verify client can subscribe to all symbols using wildcard '*'."""
+    client = TestClient(app)
+    with client.websocket_connect("/ws/prices") as websocket:
+        _ = websocket.receive_json()
+
+        # First unsubscribe
+        websocket.send_json({"type": "unsubscribe"})
+        _ = websocket.receive_json()
+
+        # Subscribe to all using wildcard
+        websocket.send_json({"type": "subscribe", "symbols": ["*"]})
+        sub_resp = websocket.receive_json()
+        assert sub_resp["type"] == "subscribed"
+        assert sub_resp["symbols"] == ["*"]
+        assert sub_resp["message"] == "Subscribed to all symbols."
+
+        # Broadcast tick for arbitrary symbol -> client receives it
+        msft_tick = {
+            "type": "price_update",
+            "symbol": "MSFT",
+            "price": "425.00",
+            "currency": "USD",
+            "change_pct": 1.19,
+            "timestamp": "2026-11-29T14:00:00Z",
+        }
+        asyncio.run(price_manager.broadcast_tick(msft_tick))
+        tick = websocket.receive_json()
+        assert tick["symbol"] == "MSFT"
+        assert tick["price"] == "425.00"
+
+
+def test_websocket_multi_client_isolation():
+    """Verify concurrent clients with different subscriptions only receive their permitted ticks."""
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/prices") as ws1, client.websocket_connect(
+        "/ws/prices"
+    ) as ws2, client.websocket_connect("/ws/prices") as ws3:
+        _ = ws1.receive_json()
+        _ = ws2.receive_json()
+        _ = ws3.receive_json()
+
+        # ws1 subscribes to BTC
+        ws1.send_json({"type": "subscribe", "symbols": ["BTC"]})
+        _ = ws1.receive_json()
+
+        # ws2 subscribes to ETH
+        ws2.send_json({"type": "subscribe", "symbols": ["ETH"]})
+        _ = ws2.receive_json()
+
+        # ws3 unsubscribes completely
+        ws3.send_json({"type": "unsubscribe"})
+        _ = ws3.receive_json()
+
+        # Broadcast BTC tick
+        btc_tick = {
+            "type": "price_update",
+            "symbol": "BTC",
+            "price": "66000.00",
+            "currency": "USD",
+            "change_pct": 1.54,
+            "timestamp": "2026-11-29T14:00:00Z",
+        }
+        asyncio.run(price_manager.broadcast_tick(btc_tick))
+
+        # ws1 receives BTC tick
+        tick1 = ws1.receive_json()
+        assert tick1["symbol"] == "BTC"
+
+        # ws2 and ws3 do NOT receive BTC tick
+        ws2.send_json({"type": "ping"})
+        assert ws2.receive_json()["type"] == "pong"
+        ws3.send_json({"type": "ping"})
+        assert ws3.receive_json()["type"] == "pong"
+
+        # Broadcast ETH tick
+        eth_tick = {
+            "type": "price_update",
+            "symbol": "ETH",
+            "price": "3600.00",
+            "currency": "USD",
+            "change_pct": 2.85,
+            "timestamp": "2026-11-29T14:00:01Z",
+        }
+        asyncio.run(price_manager.broadcast_tick(eth_tick))
+
+        # ws2 receives ETH tick
+        tick2 = ws2.receive_json()
+        assert tick2["symbol"] == "ETH"
+
+        # ws1 and ws3 do NOT receive ETH tick
+        ws1.send_json({"type": "ping"})
+        assert ws1.receive_json()["type"] == "pong"
+        ws3.send_json({"type": "ping"})
+        assert ws3.receive_json()["type"] == "pong"
+
+
+def test_websocket_repeated_unsubscribe_idempotency():
+    """Verify repeated unsubscribe calls succeed cleanly without error."""
+    client = TestClient(app)
+    with client.websocket_connect("/ws/prices") as websocket:
+        _ = websocket.receive_json()
+
+        websocket.send_json({"type": "unsubscribe"})
+        r1 = websocket.receive_json()
+        assert r1["type"] == "unsubscribed"
+
+        websocket.send_json({"type": "unsubscribe"})
+        r2 = websocket.receive_json()
+        assert r2["type"] == "unsubscribed"
+        assert r2["symbols"] == []
+
+
+def test_websocket_edge_cases_and_malformed_messages():
+    """Verify server rejects malformed messages and handles edge-case symbol inputs."""
+    client = TestClient(app)
+    with client.websocket_connect("/ws/prices") as websocket:
+        _ = websocket.receive_json()
+
+        # Unknown message type
+        websocket.send_json({"type": "unknown_type"})
+        err = websocket.receive_json()
+        assert err["type"] == "error"
+        assert "Unknown message type" in err["message"]
+
+        # Non-list symbols in subscribe
         websocket.send_json({"type": "subscribe", "symbols": "not-a-list"})
-        err_resp2 = websocket.receive_json()
-        assert err_resp2["type"] == "error"
-        assert "must be a list" in err_resp2["message"]
+        err = websocket.receive_json()
+        assert err["type"] == "error"
+        assert "must be a list" in err["message"]
+
+        # Non-string element in subscribe symbols
+        websocket.send_json({"type": "subscribe", "symbols": [123]})
+        err = websocket.receive_json()
+        assert err["type"] == "error"
+        assert "must be string symbols" in err["message"]
+
+        # Empty symbols list in subscribe
+        websocket.send_json({"type": "subscribe", "symbols": []})
+        err = websocket.receive_json()
+        assert err["type"] == "error"
+        assert "cannot be empty" in err["message"]
+
+        # Non-list symbols in unsubscribe
+        websocket.send_json({"type": "unsubscribe", "symbols": "invalid"})
+        err = websocket.receive_json()
+        assert err["type"] == "error"
+        assert "must be a list" in err["message"]
+
+        # Non-string element in unsubscribe symbols
+        websocket.send_json({"type": "unsubscribe", "symbols": [456]})
+        err = websocket.receive_json()
+        assert err["type"] == "error"
+        assert "must be string symbols" in err["message"]
+
+        # Non-JSON raw text
+        websocket.send_text("RAW_INVALID_TEXT")
+        err = websocket.receive_json()
+        assert err["type"] == "error"
+        assert "Invalid JSON" in err["message"]
+
+        # Unsubscribing a symbol not currently subscribed
+        websocket.send_json({"type": "subscribe", "symbols": ["ETH"]})
+        _ = websocket.receive_json()
+        websocket.send_json({"type": "unsubscribe", "symbols": ["BTC"]})
+        unsub_resp = websocket.receive_json()
+        assert unsub_resp["type"] == "unsubscribed"
+        assert unsub_resp["unsubscribed_symbols"] == ["BTC"]
+        assert unsub_resp["active_subscriptions"] == ["ETH"]

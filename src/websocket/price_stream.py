@@ -98,9 +98,62 @@ class ConnectionManager:
     def set_subscriptions(self, websocket: WebSocket, symbols: list[str] | None) -> None:
         """Update subscription filter for a connected client."""
         if websocket in self.active_connections:
-            self.active_connections[websocket] = (
-                {s.upper() for s in symbols} if symbols else None
-            )
+            if symbols is None or "*" in symbols:
+                self.active_connections[websocket] = None
+            else:
+                self.active_connections[websocket] = {
+                    s.upper() for s in symbols if isinstance(s, str) and s.strip()
+                }
+
+    def subscribe(self, websocket: WebSocket, symbols: list[str]) -> set[str] | None:
+        """
+        Add symbols to client's subscription set, or set to None (all) if '*' is included.
+        Returns the updated subscription state (None for all, or set of symbols).
+        """
+        if websocket not in self.active_connections:
+            return None
+
+        clean_symbols = [s.strip().upper() for s in symbols if isinstance(s, str) and s.strip()]
+        if "*" in clean_symbols:
+            self.active_connections[websocket] = None
+            return None
+
+        current = self.active_connections[websocket]
+        if current is None:
+            # If client was previously subscribed to all, subscribing to specific symbols restricts to those symbols
+            new_sub = set(clean_symbols)
+        else:
+            new_sub = current.union(clean_symbols)
+
+        self.active_connections[websocket] = new_sub
+        return new_sub
+
+    def unsubscribe(self, websocket: WebSocket, symbols: list[str] | None = None) -> set[str]:
+        """
+        Remove symbols from client's subscription set.
+        If symbols is None or empty, completely stop all price tick delivery (set()).
+        """
+        if websocket not in self.active_connections:
+            return set()
+
+        if symbols is None or len(symbols) == 0:
+            self.active_connections[websocket] = set()
+            return set()
+
+        clean_symbols = [s.strip().upper() for s in symbols if isinstance(s, str) and s.strip()]
+        if "*" in clean_symbols:
+            self.active_connections[websocket] = set()
+            return set()
+
+        current = self.active_connections[websocket]
+        if current is None:
+            all_symbols = set(self.simulator.get_current_prices().keys())
+            new_sub = all_symbols - set(clean_symbols)
+        else:
+            new_sub = current - set(clean_symbols)
+
+        self.active_connections[websocket] = new_sub
+        return new_sub
 
     async def broadcast_tick(self, tick_data: dict[str, Any]) -> None:
         """Broadcast tick update to all clients subscribed to this asset symbol."""
@@ -109,7 +162,14 @@ class ConnectionManager:
 
         connections = list(self.active_connections.items())
         for ws, sub_set in connections:
-            if sub_set is None or (symbol and symbol in sub_set):
+            if sub_set is None:
+                deliver = True
+            elif len(sub_set) == 0:
+                deliver = False
+            else:
+                deliver = bool(symbol and symbol.upper() in sub_set)
+
+            if deliver:
                 try:
                     await ws.send_json(tick_data)
                 except Exception:
@@ -159,8 +219,10 @@ async def websocket_price_endpoint(websocket: WebSocket) -> None:
 
     Supported client messages (JSON format):
     - {"type": "ping"} -> replies {"type": "pong"}
-    - {"type": "subscribe", "symbols": ["BTC", "AAPL"]} -> filters stream
-    - {"type": "unsubscribe"} -> clears filter, streams all symbols
+    - {"type": "subscribe", "symbols": ["BTC", "AAPL"]} -> filters stream to specified symbols
+    - {"type": "subscribe", "symbols": ["*"]} -> streams updates for all supported symbols
+    - {"type": "unsubscribe"} -> stops all price updates while keeping connection open
+    - {"type": "unsubscribe", "symbols": ["BTC"]} -> removes specific symbols from active stream
     - {"type": "get_prices"} -> returns current market price snapshot
     """
     await price_manager.connect(websocket)
@@ -193,13 +255,45 @@ async def websocket_price_endpoint(websocket: WebSocket) -> None:
                 })
 
             elif msg_type == "subscribe":
-                symbols = message.get("symbols", [])
-                if isinstance(symbols, list):
-                    price_manager.set_subscriptions(websocket, symbols)
+                raw_symbols = message.get("symbols")
+                if raw_symbols is None:
+                    price_manager.set_subscriptions(websocket, None)
                     await websocket.send_json({
                         "type": "subscribed",
-                        "symbols": [s.upper() for s in symbols],
+                        "symbols": ["*"],
+                        "message": "Subscribed to all symbols.",
                     })
+                elif isinstance(raw_symbols, list):
+                    if any(not isinstance(s, str) for s in raw_symbols):
+                        await websocket.send_json({
+                            "type": "error",
+                            "message": "All elements in 'symbols' must be string symbols.",
+                        })
+                        continue
+
+                    clean_symbols = [s.strip().upper() for s in raw_symbols if s.strip()]
+                    if not clean_symbols:
+                        await websocket.send_json({
+                            "type": "error",
+                            "message": "Field 'symbols' cannot be empty when provided.",
+                        })
+                        continue
+
+                    if "*" in clean_symbols:
+                        price_manager.set_subscriptions(websocket, None)
+                        await websocket.send_json({
+                            "type": "subscribed",
+                            "symbols": ["*"],
+                            "message": "Subscribed to all symbols.",
+                        })
+                    else:
+                        active = price_manager.subscribe(websocket, clean_symbols)
+                        active_list = sorted(list(active)) if active is not None else ["*"]
+                        await websocket.send_json({
+                            "type": "subscribed",
+                            "symbols": active_list,
+                            "message": f"Subscribed to {', '.join(active_list)}.",
+                        })
                 else:
                     await websocket.send_json({
                         "type": "error",
@@ -207,11 +301,43 @@ async def websocket_price_endpoint(websocket: WebSocket) -> None:
                     })
 
             elif msg_type == "unsubscribe":
-                price_manager.set_subscriptions(websocket, None)
-                await websocket.send_json({
-                    "type": "unsubscribed",
-                    "message": "Subscribed to all symbols.",
-                })
+                raw_symbols = message.get("symbols")
+                if raw_symbols is None:
+                    price_manager.unsubscribe(websocket, None)
+                    await websocket.send_json({
+                        "type": "unsubscribed",
+                        "symbols": [],
+                        "message": "Unsubscribed from all price updates.",
+                    })
+                elif isinstance(raw_symbols, list):
+                    if any(not isinstance(s, str) for s in raw_symbols):
+                        await websocket.send_json({
+                            "type": "error",
+                            "message": "All elements in 'symbols' must be string symbols.",
+                        })
+                        continue
+
+                    clean_symbols = [s.strip().upper() for s in raw_symbols if s.strip()]
+                    if not clean_symbols or "*" in clean_symbols:
+                        price_manager.unsubscribe(websocket, None)
+                        await websocket.send_json({
+                            "type": "unsubscribed",
+                            "symbols": [],
+                            "message": "Unsubscribed from all price updates.",
+                        })
+                    else:
+                        remaining = price_manager.unsubscribe(websocket, clean_symbols)
+                        await websocket.send_json({
+                            "type": "unsubscribed",
+                            "unsubscribed_symbols": clean_symbols,
+                            "active_subscriptions": sorted(list(remaining)),
+                            "message": f"Unsubscribed from {', '.join(clean_symbols)}.",
+                        })
+                else:
+                    await websocket.send_json({
+                        "type": "error",
+                        "message": "Field 'symbols' must be a list of string symbols.",
+                    })
 
             elif msg_type == "get_prices":
                 await websocket.send_json({
