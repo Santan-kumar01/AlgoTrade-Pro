@@ -13,12 +13,14 @@ from src.schemas import (
     PortfolioAnalyticsResponse,
     PortfolioSummaryResponse,
     PortfolioSnapshotResponse,
+    PortfolioRiskAlertsResponse,
 )
 from src.services.portfolio_analytics_service import (
     MarketPriceValidationError,
     PortfolioAnalyticsService,
 )
 from src.services.portfolio_service import PortfolioService
+from src.services.portfolio_risk_alert_service import PortfolioRiskAlertService
 
 router = APIRouter(prefix="/portfolio", tags=["Portfolio"])
 
@@ -28,6 +30,7 @@ portfolio_service = PortfolioService()
 portfolio_analytics_service = PortfolioAnalyticsService(
     portfolio_service=portfolio_service,
 )
+portfolio_risk_alert_service = PortfolioRiskAlertService()
 
 
 @router.get("", response_model=PortfolioSummaryResponse)
@@ -107,6 +110,59 @@ async def get_my_portfolio_analytics(
 
 
 
+
+
+
+@router.post(
+    "/risk-alerts",
+    response_model=PortfolioRiskAlertsResponse,
+)
+async def get_my_portfolio_risk_alerts(
+    request: PortfolioAnalyticsRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> PortfolioRiskAlertsResponse:
+    """Return concentration-risk alerts for the authenticated user's wallet."""
+
+    wallet = await wallet_repository.get_wallet_by_user_id(
+        current_user.id,
+        db,
+    )
+
+    if wallet is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Wallet not found.",
+        )
+
+    market_prices = {
+        item.asset_id: item.market_price
+        for item in request.market_prices
+    }
+
+    try:
+        analytics = await portfolio_analytics_service.get_analytics(
+            wallet.id,
+            market_prices,
+            db,
+        )
+    except MarketPriceValidationError:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid market price data.",
+        ) from None
+    except ValueError:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to calculate portfolio analytics.",
+        ) from None
+
+    alerts = portfolio_risk_alert_service.generate_alerts(analytics)
+
+    return PortfolioRiskAlertsResponse(
+        wallet_id=wallet.id,
+        alerts=alerts,
+    )
 
 
 @router.get(

@@ -1,4 +1,4 @@
-from src.schemas.auth import (
+﻿from src.schemas.auth import (
     TokenResponse,
     UserLogin,
     UserRegister,
@@ -13,6 +13,10 @@ from src.schemas.portfolio import (
     PortfolioPositionResponse,
     PortfolioSummaryResponse,
     PortfolioSnapshotResponse,
+)
+from src.schemas.portfolio_risk_alert import (
+    PortfolioRiskAlertResponse,
+    PortfolioRiskAlertsResponse,
 )
 from src.schemas.pricing import PriceResponse
 from src.schemas.trading import (
@@ -33,6 +37,8 @@ __all__ = [
     "PortfolioAnalyticsResponse",
     "PortfolioPositionAnalyticsResponse",
     "PortfolioPositionResponse",
+    "PortfolioRiskAlertResponse",
+    "PortfolioRiskAlertsResponse",
     "PortfolioSummaryResponse",
     "PortfolioSnapshotResponse",
     "PriceResponse",
