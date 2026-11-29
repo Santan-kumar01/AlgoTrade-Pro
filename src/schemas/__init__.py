@@ -14,13 +14,17 @@ from src.schemas.portfolio import (
     PortfolioSummaryResponse,
     PortfolioSnapshotResponse,
 )
+from src.schemas.portfolio_risk_alert import (
+    PortfolioRiskAlertResponse,
+    PortfolioRiskAlertsResponse,
+)
 from src.schemas.trading import (
     BuyOrderRequest,
     SellOrderRequest,
     TradeResponse,
     TradeType,
 )
-from src.schemas.wallet import WalletResponse 
+from src.schemas.wallet import WalletResponse
 
 __all__ = [
     "BuyOrderRequest",
@@ -30,6 +34,8 @@ __all__ = [
     "PortfolioAnalyticsResponse",
     "PortfolioPositionAnalyticsResponse",
     "PortfolioPositionResponse",
+    "PortfolioRiskAlertResponse",
+    "PortfolioRiskAlertsResponse",
     "PortfolioSummaryResponse",
     "PortfolioSnapshotResponse",
     "SellOrderRequest",
