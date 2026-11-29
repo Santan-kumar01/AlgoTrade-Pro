@@ -65,6 +65,7 @@ class MarketPriceSimulator:
             "price": str(new_price),
             "currency": "USD",
             "change_pct": float(round(delta_pct * Decimal("100"), 4)),
+            "source": "simulated",
             "timestamp": now.isoformat(),
         }
 
