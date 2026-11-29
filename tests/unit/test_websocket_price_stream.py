@@ -266,6 +266,59 @@ def test_websocket_selective_unsubscribe_leaves_other_symbols_active():
         assert pong_resp["type"] == "pong"
 
 
+def test_websocket_selective_unsubscribe_from_initial_none_state():
+    """Verify newly connected client in initial None state can selectively unsubscribe an asset."""
+    client = TestClient(app)
+    with client.websocket_connect("/ws/prices") as websocket:
+        initial_msg = websocket.receive_json()
+        assert initial_msg["type"] == "connected"
+        all_symbols = set(initial_msg["available_symbols"])
+
+        # Selectively unsubscribe BTC directly without calling subscribe first
+        websocket.send_json({"type": "unsubscribe", "symbols": ["BTC"]})
+        unsub_resp = websocket.receive_json()
+
+        assert unsub_resp["type"] == "unsubscribed"
+        assert unsub_resp["unsubscribed_symbols"] == ["BTC"]
+        assert "BTC" not in unsub_resp["active_subscriptions"]
+        assert "ETH" in unsub_resp["active_subscriptions"]
+        expected_remaining = sorted(list(all_symbols - {"BTC"}))
+        assert unsub_resp["active_subscriptions"] == expected_remaining
+        assert "Unsubscribed from BTC" in unsub_resp["message"]
+
+        # Broadcast BTC tick -> client must NOT receive it
+        btc_tick = {
+            "type": "price_update",
+            "symbol": "BTC",
+            "price": "65123.00",
+            "currency": "USD",
+            "change_pct": 0.19,
+            "timestamp": "2026-11-29T14:10:00Z",
+        }
+        asyncio.run(price_manager.broadcast_tick(btc_tick))
+
+        # Broadcast ETH tick -> client MUST receive it
+        eth_tick = {
+            "type": "price_update",
+            "symbol": "ETH",
+            "price": "3520.00",
+            "currency": "USD",
+            "change_pct": 0.57,
+            "timestamp": "2026-11-29T14:10:01Z",
+        }
+        asyncio.run(price_manager.broadcast_tick(eth_tick))
+
+        received_frame = websocket.receive_json()
+        assert received_frame["type"] == "price_update"
+        assert received_frame["symbol"] == "ETH"
+        assert received_frame["price"] == "3520.00"
+
+        # Verify no remaining buffered messages and connection remains healthy
+        websocket.send_json({"type": "ping"})
+        pong_resp = websocket.receive_json()
+        assert pong_resp["type"] == "pong"
+
+
 def test_websocket_full_unsubscribe_stops_all_ticks():
     """Verify full unsubscribe mutes all price tick broadcasts while connection stays open."""
     client = TestClient(app)
