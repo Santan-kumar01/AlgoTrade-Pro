@@ -77,23 +77,21 @@ AlgoTrade-Pro/
 └── README.md
 ```
 
-## Planned Features
+## Implemented Features
 
-- [ ] User registration and authentication
-- [ ] JWT access token management
-- [ ] Virtual wallet creation
-- [ ] Asset management
-- [ ] External asset price integration
-- [ ] Simulated buy and sell operations
-- [ ] Immutable transaction ledger
-- [ ] Atomic database transactions
-- [ ] Row-level locking for concurrent trades
-- [ ] Portfolio aggregation
-- [ ] Transaction history
-- [ ] WebSocket-based simulated price updates
-- [ ] Unit and integration testing
-
-Features will be marked complete as they are implemented and tested.
+- [x] User registration and authentication
+- [x] JWT access token management
+- [x] Virtual wallet creation and balance management
+- [x] Asset management and catalog
+- [x] External asset price integration (HTTPX & Alpha Vantage with fallback)
+- [x] Simulated buy and sell operations
+- [x] Immutable transaction ledger
+- [x] Atomic database transactions with rollback protection
+- [x] Row-level locking for concurrent trades
+- [x] Portfolio aggregation and valuation
+- [x] Transaction history and holdings queries
+- [x] WebSocket-based simulated price updates (`/ws/prices`)
+- [x] Comprehensive unit and integration test suite
 
 ## Getting Started
 
@@ -154,18 +152,251 @@ Database migrations and connection setup will be documented as those components 
 
 ## Running the Application
 
-The FastAPI application entry point is under development.
+The FastAPI application entry point is implemented and ready.
 
-Once the application entry point is implemented, the development server will be started with:
+Start the local development server:
 
 ```powershell
 uvicorn src.main:app --reload
 ```
 
-API documentation will be available at:
+Interactive documentation and streaming endpoints:
 
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - ReDoc: `http://127.0.0.1:8000/redoc`
+- WebSocket Live Price Stream: `ws://127.0.0.1:8000/ws/prices`
+
+> [!NOTE]
+> **OpenAPI / Swagger UI Scope:** Interactive documentation at `/docs` and `/redoc` covers REST endpoints. The WebSocket endpoint (`/ws/prices`) operates on a persistent bidirectional full-duplex protocol and does not appear in OpenAPI REST paths. See the [WebSocket Live Price Stream](#websocket-live-price-stream-wsprices) section below for complete protocol documentation.
+
+### Key API & WebSocket Endpoints
+
+| Category | Method | Endpoint | Description |
+|---|---|---|---|
+| Authentication | POST | `/api/v1/auth/register` | Register new user account |
+| Authentication | POST | `/api/v1/auth/login` | Login and receive JWT access token |
+| Authentication | GET | `/api/v1/auth/me` | Retrieve authenticated user profile |
+| Wallet | GET | `/api/v1/wallet` | Retrieve wallet balance and status |
+| Portfolio | GET | `/api/v1/portfolio` | Retrieve current portfolio holdings and value |
+| Portfolio | GET | `/api/v1/portfolio/analytics` | Retrieve portfolio analytics and risk metrics |
+| Trading | POST | `/api/v1/trades/buy` | Execute simulated buy order |
+| Trading | POST | `/api/v1/trades/sell` | Execute simulated sell order |
+| Trading | GET | `/api/v1/trades/history` | Retrieve paginated transaction ledger |
+| Trading | GET | `/api/v1/trades/holdings` | Retrieve consolidated asset holdings |
+| Trading | GET | `/api/v1/trades/{transaction_id}` | Retrieve specific transaction details |
+| Pricing | GET | `/api/v1/prices/{symbol}` | Fetch asset price (Alpha Vantage quote with cache & fallback) |
+| Pricing | GET | `/api/v1/prices` | Fetch prices for multiple assets concurrently |
+| Market Stream | WS | `/ws/prices` | Simulated live market price stream (full-duplex WebSocket) |
+| Health | GET | `/health` | Service health status check |
+
+## WebSocket Live Price Stream (`/ws/prices`)
+
+The platform includes a real-time WebSocket price streaming service hosted at:
+```text
+ws://127.0.0.1:8000/ws/prices
+```
+
+### 1. Connection & Handshake
+
+Upon establishing a connection, the server accepts the socket and sends a welcome handshake containing the list of available assets and a snapshot of current market prices:
+
+```json
+{
+  "type": "connected",
+  "message": "Connected to AlgoTrade Pro simulated live price stream.",
+  "available_symbols": ["BTC", "ETH", "SOL", "AAPL", "MSFT", "GOOGL", "AMZN", "TSLA", "NVDA"],
+  "snapshot": {
+    "BTC": "65000.00",
+    "ETH": "3500.00",
+    "SOL": "150.00",
+    "AAPL": "180.00",
+    "MSFT": "420.00",
+    "GOOGL": "175.00",
+    "AMZN": "185.00",
+    "TSLA": "240.00",
+    "NVDA": "120.00"
+  }
+}
+```
+
+### 2. Subscription State Semantics
+
+The server maintains an active subscription state per client:
+- **`None` (Default upon connection):** Client receives price ticks for **all** supported symbols.
+- **Non-Empty Set (e.g. `{"BTC", "ETH"}`):** Client receives price ticks **only** for specified symbols.
+- **Empty Set (`set()`):** Client is **muted** and receives zero price ticks, while the connection remains open for commands.
+
+### 3. Client Commands & Message Protocol
+
+All client messages must be formatted as valid JSON objects containing a `"type"` string:
+
+#### A. Heartbeat (`ping` / `pong`)
+Keep connections alive through firewalls and load balancers:
+- **Client Request:** `{"type": "ping"}`
+- **Server Response:**
+  ```json
+  {
+    "type": "pong",
+    "timestamp": "2026-11-29T14:10:00.000000+00:00"
+  }
+  ```
+
+#### B. Selective Subscribe
+Subscribe to one or more specific asset symbols:
+- **Client Request:** `{"type": "subscribe", "symbols": ["BTC", "ETH"]}`
+- **Server Response:**
+  ```json
+  {
+    "type": "subscribed",
+    "symbols": ["BTC", "ETH"],
+    "message": "Subscribed to BTC, ETH."
+  }
+  ```
+
+#### C. Subscribe to All Symbols
+Subscribe to every supported market symbol using wildcard `"*"`:
+- **Client Request:** `{"type": "subscribe", "symbols": ["*"]}` *(or `{"type": "subscribe"}`)*
+- **Server Response:**
+  ```json
+  {
+    "type": "subscribed",
+    "symbols": ["*"],
+    "message": "Subscribed to all symbols."
+  }
+  ```
+
+#### D. Selective Unsubscribe
+Remove specific symbols while preserving other active subscriptions:
+- **Client Request:** `{"type": "unsubscribe", "symbols": ["BTC"]}`
+- **Server Response:**
+  ```json
+  {
+    "type": "unsubscribed",
+    "unsubscribed_symbols": ["BTC"],
+    "active_subscriptions": ["ETH"],
+    "message": "Unsubscribed from BTC."
+  }
+  ```
+
+#### E. Full Unsubscribe (Mute All Ticks)
+Stop all price tick delivery while keeping the WebSocket connection open:
+- **Client Request:** `{"type": "unsubscribe"}` *(or `{"type": "unsubscribe", "symbols": ["*"]}`)*
+- **Server Response:**
+  ```json
+  {
+    "type": "unsubscribed",
+    "symbols": [],
+    "message": "Unsubscribed from all price updates."
+  }
+  ```
+
+#### F. On-Demand Price Snapshot (`get_prices`)
+Request the current price snapshot without waiting for the next periodic tick:
+- **Client Request:** `{"type": "get_prices"}`
+- **Server Response:**
+  ```json
+  {
+    "type": "snapshot",
+    "data": {
+      "BTC": "65123.45000000",
+      "ETH": "3512.80000000",
+      "SOL": "151.20000000"
+    }
+  }
+  ```
+
+### 4. Outgoing Price Tick Broadcasts
+
+When market ticks occur, the server broadcasts updates matching the client's subscription filter:
+
+```json
+{
+  "type": "price_update",
+  "symbol": "BTC",
+  "price": "65123.45000000",
+  "currency": "USD",
+  "change_pct": 0.19,
+  "source": "simulated",
+  "timestamp": "2026-11-29T14:10:00.123456+00:00"
+}
+```
+
+> [!IMPORTANT]
+> Every price update frame contains `"source": "simulated"` to explicitly identify ticks as simulated micro-market fluctuations.
+
+### 5. Error Responses
+
+Malformed JSON or invalid message payloads return structured error messages without dropping the connection:
+
+```json
+{
+  "type": "error",
+  "message": "Field 'symbols' must be a list of string symbols."
+}
+```
+
+### 6. Testing the WebSocket Endpoint
+
+You can interact with `/ws/prices` using any standard WebSocket client:
+
+- **Using `wscat` (Node.js):**
+  ```bash
+  npm install -g wscat
+  wscat -c ws://127.0.0.1:8000/ws/prices
+  ```
+- **Using Python (`websockets` library):**
+  ```python
+  import asyncio
+  import websockets
+
+  async def stream_prices():
+      async with websockets.connect("ws://127.0.0.1:8000/ws/prices") as ws:
+          handshake = await ws.recv()
+          print("Connected:", handshake)
+          while True:
+              msg = await ws.recv()
+              print("Tick:", msg)
+
+  asyncio.run(stream_prices())
+  ```
+- **Using Browser Console:**
+  ```javascript
+  const socket = new WebSocket("ws://127.0.0.1:8000/ws/prices");
+  socket.onmessage = (event) => console.log("Received:", JSON.parse(event.data));
+  socket.send(JSON.stringify({ type: "subscribe", symbols: ["BTC"] }));
+  ```
+
+## Asset Pricing Architecture & Source Transparency
+
+AlgoTrade Pro integrates external asset pricing with caching and resilient fallback:
+
+### 1. External Provider (Alpha Vantage)
+- The application queries the Alpha Vantage `GLOBAL_QUOTE` API using an asynchronous HTTPX client.
+- When an API key is configured via `ALPHA_VANTAGE_API_KEY`, live market quotes are requested.
+
+### 2. In-Memory Cache (TTL)
+- Market quotes are cached in-memory with a default TTL of 60 seconds (`DEFAULT_CACHE_TTL_SECONDS = 60`).
+- This minimizes external latency and prevents exhausting provider rate limits.
+- Responses served from memory are flagged with `source="cache"`.
+
+### 3. Resilient Fallback
+- **Missing / Placeholder API Key:** When `ALPHA_VANTAGE_API_KEY` is not set or retains its placeholder value (`your_api_key_here`), external calls are bypassed and deterministic reference prices are served.
+- **Provider Rate Limiting:** When the external provider returns rate-limit advisories (`"Note"` or `"Information"`), the service gracefully serves stale cache or falls back to reference prices.
+- **Network Timeouts:** A 5.0-second timeout prevents external network hang-ups from blocking trade flows.
+
+### 4. Source Transparency Matrix
+
+Every price returned by the API or WebSocket stream explicitly identifies its origin:
+
+| `source` Value | Channel | Meaning |
+|---|---|---|
+| `alpha_vantage` | REST API | Real-time quote fetched directly from the Alpha Vantage API |
+| `cache` | REST API | Quote served from in-memory cache within TTL |
+| `fallback` | REST API | Deterministic reference price (used when external API is unconfigured, rate-limited, or timed out) |
+| `simulated` | WebSocket | Micro-market fluctuation generated by the simulated price feed |
+
+> [!CAUTION]
+> Fallback prices and WebSocket ticks are educational simulations. They must never be represented or relied upon as verified real-world financial market prices.
 
 ## Testing
 
