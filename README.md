@@ -77,23 +77,21 @@ AlgoTrade-Pro/
 └── README.md
 ```
 
-## Planned Features
+## Implemented Features
 
-- [ ] User registration and authentication
-- [ ] JWT access token management
-- [ ] Virtual wallet creation
-- [ ] Asset management
-- [ ] External asset price integration
-- [ ] Simulated buy and sell operations
-- [ ] Immutable transaction ledger
-- [ ] Atomic database transactions
-- [ ] Row-level locking for concurrent trades
-- [ ] Portfolio aggregation
-- [ ] Transaction history
-- [ ] WebSocket-based simulated price updates
-- [ ] Unit and integration testing
-
-Features will be marked complete as they are implemented and tested.
+- [x] User registration and authentication
+- [x] JWT access token management
+- [x] Virtual wallet creation and balance management
+- [x] Asset management and catalog
+- [x] External asset price integration (HTTPX & Alpha Vantage with fallback)
+- [x] Simulated buy and sell operations
+- [x] Immutable transaction ledger
+- [x] Atomic database transactions with rollback protection
+- [x] Row-level locking for concurrent trades
+- [x] Portfolio aggregation and valuation
+- [x] Transaction history and holdings queries
+- [x] WebSocket-based simulated price updates (`/ws/prices`)
+- [x] Comprehensive unit and integration test suite
 
 ## Getting Started
 
@@ -154,18 +152,39 @@ Database migrations and connection setup will be documented as those components 
 
 ## Running the Application
 
-The FastAPI application entry point is under development.
+The FastAPI application entry point is implemented and ready.
 
-Once the application entry point is implemented, the development server will be started with:
+Start the local development server:
 
 ```powershell
 uvicorn src.main:app --reload
 ```
 
-API documentation will be available at:
+Interactive documentation and streaming endpoints:
 
 - Swagger UI: `http://127.0.0.1:8000/docs`
 - ReDoc: `http://127.0.0.1:8000/redoc`
+- WebSocket Live Price Stream: `ws://127.0.0.1:8000/ws/prices`
+
+### Key API & WebSocket Endpoints
+
+| Category | Method | Endpoint | Description |
+|---|---|---|---|
+| Authentication | POST | `/api/v1/auth/register` | Register new user account |
+| Authentication | POST | `/api/v1/auth/login` | Login and receive JWT access token |
+| Authentication | GET | `/api/v1/auth/me` | Retrieve authenticated user profile |
+| Wallet | GET | `/api/v1/wallet` | Retrieve wallet balance and status |
+| Portfolio | GET | `/api/v1/portfolio` | Retrieve current portfolio holdings and value |
+| Portfolio | GET | `/api/v1/portfolio/analytics` | Retrieve portfolio analytics and risk metrics |
+| Trading | POST | `/api/v1/trades/buy` | Execute simulated buy order |
+| Trading | POST | `/api/v1/trades/sell` | Execute simulated sell order |
+| Trading | GET | `/api/v1/trades/history` | Retrieve paginated transaction ledger |
+| Trading | GET | `/api/v1/trades/holdings` | Retrieve consolidated asset holdings |
+| Trading | GET | `/api/v1/trades/{transaction_id}` | Retrieve specific transaction details |
+| Pricing | GET | `/api/v1/prices/{symbol}` | Fetch real-time market price for asset |
+| Pricing | GET | `/api/v1/prices` | Fetch prices for multiple assets concurrently |
+| Market Stream | WS | `/ws/prices` | Stream real-time simulated market price updates |
+| Health | GET | `/health` | Service health status check |
 
 ## Testing
 
