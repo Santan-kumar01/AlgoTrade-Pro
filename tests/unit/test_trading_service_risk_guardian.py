@@ -1,0 +1,280 @@
+from datetime import datetime, timezone
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import uuid4
+
+import pytest
+
+from src.core.exceptions import (
+    AssetExposureExceededError,
+    DailyLossLimitExceededError,
+    OrderNotionalExceededError,
+    RiskBlockedError,
+    StalePriceError,
+    TradingFrequencyExceededError,
+)
+from src.models import Asset, RiskPolicy, Transaction, Wallet
+from src.schemas.pricing import PriceResponse
+from src.schemas.risk import RiskDecision, RiskReasonCode
+from src.services.pricing_service import PricingService
+from src.services.risk_guardian_service import RiskGuardianService
+from src.services.trading_service import TradingService
+
+
+class _MockTxContext:
+    def __init__(self, session):
+        self.session = session
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        if exc_type is not None:
+            if hasattr(self.session, "rollback"):
+                await self.session.rollback()
+        return False
+
+
+@pytest.fixture
+def risk_trading_setup():
+    user_id = uuid4()
+    asset_id = uuid4()
+    wallet_id = uuid4()
+
+    wallet = MagicMock(spec=Wallet)
+    wallet.id = wallet_id
+    wallet.user_id = user_id
+    wallet.balance = Decimal("50000.00000000")
+    wallet.currency = "USD"
+
+    asset = MagicMock(spec=Asset)
+    asset.id = asset_id
+    asset.symbol = "BTC"
+    asset.currency = "USD"
+    asset.is_active = True
+
+    policy = RiskPolicy(
+        is_global=True,
+        max_order_notional=Decimal("15000.00000000"),
+        max_asset_exposure_pct=Decimal("50.00"),
+        daily_loss_limit=Decimal("5000.00000000"),
+        max_trades_per_minute=10,
+        consecutive_loss_threshold=3,
+        cooldown_period_seconds=300,
+        duplicate_order_window_seconds=10,
+        max_price_deviation_pct=Decimal("5.00"),
+        max_quote_age_seconds=60,
+        is_active=True,
+    )
+
+    wallet_repo = MagicMock()
+    wallet_repo.get_wallet_by_user_id = AsyncMock(return_value=wallet)
+    wallet_repo.get_wallet_for_user_update = AsyncMock(return_value=wallet)
+    wallet_repo.update_balance = AsyncMock()
+
+    trading_repo = MagicMock()
+    trading_repo.get_asset_by_id = AsyncMock(return_value=asset)
+    trading_repo.get_net_holdings = AsyncMock(return_value=Decimal("5.00000000"))
+    trading_repo.get_all_net_holdings = AsyncMock(return_value={asset_id: Decimal("0.00000000")})
+    trading_repo.get_transaction_by_idempotency_key = AsyncMock(return_value=None)
+    trading_repo.create_transaction = AsyncMock()
+
+    risk_repo = MagicMock()
+    risk_repo.get_policy_for_user = AsyncMock(return_value=policy)
+    risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=Decimal("0.00000000"))
+    risk_repo.get_consecutive_losing_lifecycles = AsyncMock(return_value=(0, None))
+    risk_repo.save_audit_log = AsyncMock()
+
+    market_quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("10000.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+    pricing_service = MagicMock(spec=PricingService)
+    pricing_service.get_price = AsyncMock(return_value=market_quote)
+
+    risk_service = RiskGuardianService(
+        risk_repo=risk_repo,
+        trading_repo=trading_repo,
+        pricing_service=pricing_service,
+    )
+    risk_service.persist_blocked_audit = AsyncMock()
+
+    service = TradingService(
+        wallet_repo=wallet_repo,
+        trading_repo=trading_repo,
+        risk_repo=risk_repo,
+        risk_service=risk_service,
+        pricing_service=pricing_service,
+    )
+
+    session = MagicMock()
+    session.in_transaction.return_value = False
+    session.begin.return_value = _MockTxContext(session)
+    session.rollback = AsyncMock()
+    session.flush = AsyncMock()
+
+    return {
+        "service": service,
+        "risk_service": risk_service,
+        "wallet_repo": wallet_repo,
+        "trading_repo": trading_repo,
+        "risk_repo": risk_repo,
+        "pricing_service": pricing_service,
+        "session": session,
+        "wallet": wallet,
+        "asset": asset,
+        "user_id": user_id,
+        "asset_id": asset_id,
+        "policy": policy,
+        "market_quote": market_quote,
+    }
+
+
+@pytest.mark.asyncio
+async def test_execute_buy_allowed_records_transaction_and_audit(risk_trading_setup):
+    setup = risk_trading_setup
+    quantity = Decimal("1.00000000")
+    price = Decimal("10000.00000000")
+
+    tx = await setup["service"].execute_buy(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=quantity,
+        price=price,
+        session=setup["session"],
+        idempotency_key="idemp-key-1",
+    )
+
+    assert tx.price == Decimal("10000.00000000")
+    assert tx.total_amount == Decimal("10000.00000000")
+    assert tx.idempotency_key == "idemp-key-1"
+
+    # Wallet balance deducted
+    setup["wallet_repo"].update_balance.assert_awaited_once_with(
+        setup["wallet"],
+        Decimal("40000.00000000"),
+    )
+    # Transaction created
+    setup["trading_repo"].create_transaction.assert_awaited_once()
+    # Audit log saved with ALLOW
+    setup["risk_repo"].save_audit_log.assert_awaited_once()
+    audit_log = setup["risk_repo"].save_audit_log.await_args[0][0]
+    assert audit_log.decision == RiskDecision.ALLOW.value
+    assert audit_log.total_notional == Decimal("10000.00000000")
+
+
+@pytest.mark.asyncio
+async def test_execute_buy_favorable_price_reprices_to_market_with_parity(risk_trading_setup):
+    setup = risk_trading_setup
+    # Submitted BUY price 9,000 is below market price 10,000 -> Favorable fill repriced to 10,000
+    quantity = Decimal("1.00000000")
+    submitted_price = Decimal("9000.00000000")
+
+    initial_balance = setup["wallet"].balance  # 20,000
+
+    tx = await setup["service"].execute_buy(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=quantity,
+        price=submitted_price,
+        session=setup["session"],
+    )
+
+    # Execution price adjusted to market
+    assert tx.price == Decimal("10000.00000000")
+    assert tx.total_amount == Decimal("10000.00000000")
+
+    # Verify execution-price accounting parity: Delta balance == tx.total_amount
+    new_balance = setup["wallet_repo"].update_balance.await_args[0][1]
+    assert initial_balance - new_balance == tx.total_amount
+
+    # Verify audit log saved with decision=WARN (price adjusted)
+    setup["risk_repo"].save_audit_log.assert_awaited_once()
+    audit_log = setup["risk_repo"].save_audit_log.await_args[0][0]
+    assert audit_log.decision == RiskDecision.WARN.value
+    assert RiskReasonCode.FAVORABLE_PRICE_ADJUSTED_TO_MARKET.value in audit_log.violated_rules
+
+
+@pytest.mark.asyncio
+async def test_execute_buy_stage1_blocked_persists_audit_and_raises(risk_trading_setup):
+    setup = risk_trading_setup
+    # Submitted notional: 2 * 10,000 = 20,000 > max_order_notional (15,000)
+    quantity = Decimal("2.00000000")
+    price = Decimal("10000.00000000")
+
+    with pytest.raises(OrderNotionalExceededError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=quantity,
+            price=price,
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value
+    # Atomic transaction block was never opened
+    setup["session"].begin.assert_not_called()
+    # Autonomous blocked audit was persisted
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_buy_stage2_blocked_rolls_back_and_persists_blocked_audit(risk_trading_setup):
+    setup = risk_trading_setup
+    # Set frequency limit reached in Stage 2
+    setup["risk_repo"].get_trade_count_in_window = AsyncMock(return_value=10)
+
+    quantity = Decimal("1.00000000")
+    price = Decimal("10000.00000000")
+
+    with pytest.raises(TradingFrequencyExceededError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=quantity,
+            price=price,
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.TRADING_FREQUENCY_EXCEEDED.value
+    # Balance was NOT updated
+    setup["wallet_repo"].update_balance.assert_not_called()
+    # Transaction was NOT created
+    setup["trading_repo"].create_transaction.assert_not_called()
+    # Session rollback was triggered via context manager exit
+    setup["session"].rollback.assert_awaited_once()
+    # Post-rollback autonomous audit was persisted
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_sell_allowed_when_daily_loss_limit_exceeded(risk_trading_setup):
+    setup = risk_trading_setup
+    # Net daily loss is 10,000 > limit of 5,000
+    setup["risk_repo"].get_daily_net_realized_loss = AsyncMock(return_value=Decimal("10000.00000000"))
+
+    quantity = Decimal("1.00000000")
+    price = Decimal("10000.00000000")
+
+    initial_balance = setup["wallet"].balance
+
+    tx = await setup["service"].execute_sell(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=quantity,
+        price=price,
+        session=setup["session"],
+    )
+
+    assert tx.transaction_type == "SELL"
+    assert tx.price == Decimal("10000.00000000")
+    assert tx.total_amount == Decimal("10000.00000000")
+
+    # Wallet credited
+    new_balance = setup["wallet_repo"].update_balance.await_args[0][1]
+    assert new_balance - initial_balance == tx.total_amount
