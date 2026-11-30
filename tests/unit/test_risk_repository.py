@@ -1,0 +1,309 @@
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
+
+import pytest
+
+from src.models import RiskAuditLog, RiskPolicy, Transaction
+from src.repositories.risk_repository import CompletedPositionLifecycle, RiskRepository
+
+
+@pytest.fixture
+def risk_repo():
+    return RiskRepository()
+
+
+@pytest.mark.asyncio
+async def test_get_policy_for_user_with_user_policy(risk_repo):
+    user_id = uuid4()
+    mock_policy = RiskPolicy(user_id=user_id, is_global=False, is_active=True)
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = mock_policy
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    policy = await risk_repo.get_policy_for_user(user_id, session)
+    assert policy == mock_policy
+
+
+@pytest.mark.asyncio
+async def test_get_policy_for_user_fallback_to_global(risk_repo):
+    user_id = uuid4()
+    global_policy = RiskPolicy(user_id=None, is_global=True, is_active=True)
+
+    # First query (user policy) returns None; second query (global policy) returns global_policy
+    mock_result_none = MagicMock()
+    mock_result_none.scalar_one_or_none.return_value = None
+
+    mock_result_global = MagicMock()
+    mock_result_global.scalar_one_or_none.return_value = global_policy
+
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=[mock_result_none, mock_result_global])
+
+    policy = await risk_repo.get_policy_for_user(user_id, session)
+    assert policy == global_policy
+
+
+@pytest.mark.asyncio
+async def test_get_global_policy(risk_repo):
+    global_policy = RiskPolicy(user_id=None, is_global=True, is_active=True)
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = global_policy
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    policy = await risk_repo.get_global_policy(session)
+    assert policy == global_policy
+
+
+@pytest.mark.asyncio
+async def test_create_policy_and_save_audit_log(risk_repo):
+    session = MagicMock()
+    session.add = MagicMock()
+
+    policy = RiskPolicy(is_global=True)
+    res_policy = await risk_repo.create_policy(policy, session)
+    assert res_policy == policy
+    session.add.assert_called_with(policy)
+
+    audit_log = RiskAuditLog(
+        user_id=uuid4(),
+        wallet_id=uuid4(),
+        asset_id=uuid4(),
+        order_type="BUY",
+        requested_quantity=Decimal("1"),
+        requested_price=Decimal("100"),
+        execution_price=Decimal("100"),
+        total_notional=Decimal("100"),
+        decision="ALLOW",
+        violated_rules=[],
+    )
+    res_audit = await risk_repo.save_audit_log(audit_log, session)
+    assert res_audit == audit_log
+    session.add.assert_called_with(audit_log)
+
+
+@pytest.mark.asyncio
+async def test_get_trade_count_in_window(risk_repo):
+    mock_result = MagicMock()
+    mock_result.scalar_one.return_value = 7
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    count = await risk_repo.get_trade_count_in_window(uuid4(), 60, session)
+    assert count == 7
+
+
+@pytest.mark.asyncio
+async def test_check_duplicate_order(risk_repo):
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = uuid4()
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    is_dup = await risk_repo.check_duplicate_order(
+        wallet_id=uuid4(),
+        asset_id=uuid4(),
+        order_type="BUY",
+        quantity=Decimal("1"),
+        price=Decimal("100"),
+        window_seconds=10,
+        session=session,
+    )
+    assert is_dup is True
+
+    # When window_seconds is 0, should immediately return False without querying
+    is_dup_zero = await risk_repo.check_duplicate_order(
+        wallet_id=uuid4(),
+        asset_id=uuid4(),
+        order_type="BUY",
+        quantity=Decimal("1"),
+        price=Decimal("100"),
+        window_seconds=0,
+        session=session,
+    )
+    assert is_dup_zero is False
+
+
+@pytest.mark.asyncio
+async def test_get_daily_net_realized_loss_weighted_avg_and_profit_offset(risk_repo):
+    wallet_id = uuid4()
+    asset_id = uuid4()
+    now = datetime.now(timezone.utc)
+    start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+    # Yesterday: BUY 10 units @ $100 = $1,000
+    tx1 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset_id,
+        transaction_type="BUY",
+        quantity=Decimal("10.00000000"),
+        price=Decimal("100.00000000"),
+        total_amount=Decimal("1000.00000000"),
+        created_at=start_of_day - timedelta(hours=5),
+    )
+    # Today: BUY 10 units @ $200 = $2,000 (total: 20 units, total cost $3,000, avg cost = $150)
+    tx2 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset_id,
+        transaction_type="BUY",
+        quantity=Decimal("10.00000000"),
+        price=Decimal("200.00000000"),
+        total_amount=Decimal("2000.00000000"),
+        created_at=start_of_day + timedelta(hours=1),
+    )
+    # Today Trade 1: SELL 10 units @ $100 = $1,000.
+    # Cost basis = 10 * 150 = $1,500. Realized PnL = 1,000 - 1,500 = -$500 (Loss of $500).
+    # Remaining holdings: 10 units @ cost $1,500 (avg $150).
+    tx3 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset_id,
+        transaction_type="SELL",
+        quantity=Decimal("10.00000000"),
+        price=Decimal("100.00000000"),
+        total_amount=Decimal("1000.00000000"),
+        created_at=start_of_day + timedelta(hours=2),
+    )
+    # Today Trade 2: SELL 5 units @ $180 = $900.
+    # Cost basis = 5 * 150 = $750. Realized PnL = 900 - 750 = +$150 (Profit of $150).
+    # Net realized loss today = -$500 + $150 = -$350 -> returns abs(-350) = 350.
+    tx4 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset_id,
+        transaction_type="SELL",
+        quantity=Decimal("5.00000000"),
+        price=Decimal("180.00000000"),
+        total_amount=Decimal("900.00000000"),
+        created_at=start_of_day + timedelta(hours=3),
+    )
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = [tx1, tx2, tx3, tx4]
+
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    net_loss = await risk_repo.get_daily_net_realized_loss(
+        wallet_id=wallet_id,
+        start_of_day_utc=start_of_day,
+        session=session,
+    )
+
+    assert net_loss == Decimal("350.00000000")
+
+
+@pytest.mark.asyncio
+async def test_get_consecutive_losing_lifecycles(risk_repo):
+    wallet_id = uuid4()
+    asset1 = uuid4()
+    asset2 = uuid4()
+    now = datetime.now(timezone.utc)
+
+    # Asset 1 Lifecycle 1 (Winning): BUY 5 @ 100, SELL 5 @ 120 -> +100
+    t1 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset1,
+        transaction_type="BUY",
+        quantity=Decimal("5"),
+        price=Decimal("100"),
+        total_amount=Decimal("500"),
+        created_at=now - timedelta(days=5),
+    )
+    t2 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset1,
+        transaction_type="SELL",
+        quantity=Decimal("5"),
+        price=Decimal("120"),
+        total_amount=Decimal("600"),
+        created_at=now - timedelta(days=4),
+    )
+
+    # Asset 2 Lifecycle 1 (Losing): BUY 2 @ 200, SELL 2 @ 150 -> -100
+    t3 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset2,
+        transaction_type="BUY",
+        quantity=Decimal("2"),
+        price=Decimal("200"),
+        total_amount=Decimal("400"),
+        created_at=now - timedelta(days=3),
+    )
+    t4 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset2,
+        transaction_type="SELL",
+        quantity=Decimal("2"),
+        price=Decimal("150"),
+        total_amount=Decimal("300"),
+        created_at=now - timedelta(days=2),
+    )
+
+    # Asset 1 Lifecycle 2 (Losing): BUY 10 @ 100, partial SELL 5 @ 50 (does not close!), SELL 5 @ 80 -> -350
+    t5 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset1,
+        transaction_type="BUY",
+        quantity=Decimal("10"),
+        price=Decimal("100"),
+        total_amount=Decimal("1000"),
+        created_at=now - timedelta(days=1),
+    )
+    t6 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset1,
+        transaction_type="SELL",
+        quantity=Decimal("5"),
+        price=Decimal("50"),
+        total_amount=Decimal("250"),
+        created_at=now - timedelta(hours=5),
+    )
+    t7 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset1,
+        transaction_type="SELL",
+        quantity=Decimal("5"),
+        price=Decimal("80"),
+        total_amount=Decimal("400"),
+        created_at=now - timedelta(hours=2),
+    )
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = [t1, t2, t3, t4, t5, t6, t7]
+
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    consecutive_losses, latest_close = await risk_repo.get_consecutive_losing_lifecycles(
+        wallet_id=wallet_id,
+        session=session,
+    )
+
+    # We have 2 consecutive losing completed lifecycles (Asset 1 Lifecycle 2, Asset 2 Lifecycle 1)
+    # The first one (Asset 1 Lifecycle 1) was winning, so streak stops at 2.
+    assert consecutive_losses == 2
+    assert latest_close == t7.created_at

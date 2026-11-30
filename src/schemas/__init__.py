@@ -15,6 +15,17 @@ from src.schemas.portfolio import (
     PortfolioSnapshotResponse,
 )
 from src.schemas.pricing import PriceResponse
+from src.schemas.risk import (
+    RiskAuditLogResponse,
+    RiskDecision,
+    RiskEvaluationResult,
+    RiskPolicyBase,
+    RiskPolicyCreate,
+    RiskPolicyResponse,
+    RiskPolicyUpdate,
+    RiskReasonCode,
+    RiskViolationDetail,
+)
 from src.schemas.trading import (
     BuyOrderRequest,
     SellOrderRequest,
@@ -36,6 +47,15 @@ __all__ = [
     "PortfolioSummaryResponse",
     "PortfolioSnapshotResponse",
     "PriceResponse",
+    "RiskAuditLogResponse",
+    "RiskDecision",
+    "RiskEvaluationResult",
+    "RiskPolicyBase",
+    "RiskPolicyCreate",
+    "RiskPolicyResponse",
+    "RiskPolicyUpdate",
+    "RiskReasonCode",
+    "RiskViolationDetail",
     "SellOrderRequest",
     "TokenResponse",
     "TradeHistoryItemResponse",

@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncEngine
 
@@ -29,7 +29,15 @@ def test_database_dependency_is_async_generator():
 
 
 def test_declarative_base_metadata():
-    from src.models import Asset, PortfolioSnapshot, Transaction, User, Wallet
+    from src.models import (
+        Asset,
+        PortfolioSnapshot,
+        RiskAuditLog,
+        RiskPolicy,
+        Transaction,
+        User,
+        Wallet,
+    )
 
     assert Base.metadata is not None
     assert set(Base.metadata.tables.keys()) == {
@@ -38,12 +46,16 @@ def test_declarative_base_metadata():
         "wallets",
         "transactions",
         "portfolio_snapshots",
+        "risk_policies",
+        "risk_audit_logs",
     }
     assert User.__table__ in Base.metadata.tables.values()
     assert Asset.__table__ in Base.metadata.tables.values()
     assert Wallet.__table__ in Base.metadata.tables.values()
     assert Transaction.__table__ in Base.metadata.tables.values()
     assert PortfolioSnapshot.__table__ in Base.metadata.tables.values()
+    assert RiskPolicy.__table__ in Base.metadata.tables.values()
+    assert RiskAuditLog.__table__ in Base.metadata.tables.values()
 
 
 @pytest.mark.asyncio

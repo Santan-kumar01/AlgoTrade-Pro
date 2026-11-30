@@ -21,7 +21,6 @@ class TradingRepository:
         statement = select(Asset).where(Asset.id == asset_id)
         result = await session.execute(statement)
         return result.scalar_one_or_none()
-
     async def get_assets_by_ids(
         self,
         asset_ids: set[UUID],
@@ -48,7 +47,6 @@ class TradingRepository:
         )
         result = await session.execute(statement)
         return result.scalar_one_or_none()
-
     async def get_net_holdings(
         self,
         wallet_id: UUID,
@@ -249,3 +247,20 @@ class TradingRepository:
         )
         result = await session.execute(statement)
         return {asset_id: net_qty for asset_id, net_qty in result.tuples().all()}
+
+    async def get_transaction_by_idempotency_key(
+        self,
+        wallet_id: UUID,
+        idempotency_key: str,
+        session: AsyncSession,
+    ) -> Transaction | None:
+        """Retrieve a transaction for a wallet by its client idempotency key."""
+        if not idempotency_key:
+            return None
+
+        statement = select(Transaction).where(
+            Transaction.wallet_id == wallet_id,
+            Transaction.idempotency_key == idempotency_key,
+        )
+        result = await session.execute(statement)
+        return result.scalar_one_or_none()

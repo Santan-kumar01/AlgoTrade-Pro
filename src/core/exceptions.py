@@ -84,3 +84,156 @@ class TransactionNotFoundError(TradingEngineException):
             error_code="TRANSACTION_NOT_FOUND",
         )
         self.transaction_id = transaction_id
+
+
+class RiskGuardianException(TradingEngineException):
+    """Base exception for Risk Guardian policy evaluation violations."""
+
+    def __init__(
+        self,
+        message: str,
+        error_code: str = "RISK_POLICY_VIOLATION",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(message=message, error_code=error_code)
+        self.violations = violations or []
+        self.risk_metadata = risk_metadata or {}
+
+
+class RiskBlockedError(RiskGuardianException):
+    """Raised when an order is blocked by one or more Risk Guardian rules."""
+
+    def __init__(
+        self,
+        message: str = "Trade blocked by Risk Guardian policy.",
+        error_code: str = "RISK_ORDER_BLOCKED",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code=error_code,
+            violations=violations,
+            risk_metadata=risk_metadata,
+        )
+
+
+class OrderNotionalExceededError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Order notional exceeds the configured maximum limit.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="ORDER_NOTIONAL_EXCEEDED",
+            violations=violations or ["ORDER_NOTIONAL_EXCEEDED"],
+            risk_metadata=risk_metadata,
+        )
+
+
+class AssetExposureExceededError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Projected post-trade asset exposure exceeds the permitted limit.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="ASSET_EXPOSURE_EXCEEDED",
+            violations=violations or ["ASSET_EXPOSURE_EXCEEDED"],
+            risk_metadata=risk_metadata,
+        )
+
+
+class DailyLossLimitExceededError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Daily net realized loss limit reached. New BUY orders are blocked.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="DAILY_LOSS_LIMIT_EXCEEDED",
+            violations=violations or ["DAILY_LOSS_LIMIT_EXCEEDED"],
+            risk_metadata=risk_metadata,
+        )
+
+
+class TradingFrequencyExceededError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Maximum trading frequency limit reached for the current time window.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="TRADING_FREQUENCY_EXCEEDED",
+            violations=violations or ["TRADING_FREQUENCY_EXCEEDED"],
+            risk_metadata=risk_metadata,
+        )
+
+
+class ConsecutiveLossCooldownActiveError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Consecutive loss cooldown is active. New BUY orders are temporarily blocked.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="CONSECUTIVE_LOSS_COOLDOWN_ACTIVE",
+            violations=violations or ["CONSECUTIVE_LOSS_COOLDOWN_ACTIVE"],
+            risk_metadata=risk_metadata,
+        )
+
+
+class DuplicateOrderError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Duplicate order execution detected.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="DUPLICATE_ORDER_DETECTED",
+            violations=violations or ["DUPLICATE_ORDER_DETECTED"],
+            risk_metadata=risk_metadata,
+        )
+
+
+class StalePriceError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Market quote is stale or unavailable. Trading is temporarily blocked.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="STALE_MARKET_PRICE",
+            violations=violations or ["STALE_MARKET_PRICE"],
+            risk_metadata=risk_metadata,
+        )
+
+
+class PriceDeviationExceededError(RiskBlockedError):
+    def __init__(
+        self,
+        message: str = "Order price deviates adversely beyond the permitted market price limit.",
+        violations: list[str] | None = None,
+        risk_metadata: dict | None = None,
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="PRICE_DEVIATION_EXCEEDED",
+            violations=violations or ["PRICE_DEVIATION_EXCEEDED"],
+            risk_metadata=risk_metadata,
+        )
