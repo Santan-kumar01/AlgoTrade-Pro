@@ -17,6 +17,7 @@ from src.schemas.portfolio import (
 from src.schemas.portfolio_risk_alert import (
     PortfolioRiskAlertResponse,
     PortfolioRiskAlertsResponse,
+    PortfolioRiskAlertHistoryItemResponse,
 )
 from src.schemas.pricing import PriceResponse
 from src.schemas.trading import (
@@ -39,6 +40,7 @@ __all__ = [
     "PortfolioPositionResponse",
     "PortfolioRiskAlertResponse",
     "PortfolioRiskAlertsResponse",
+    "PortfolioRiskAlertHistoryItemResponse",
     "PortfolioSummaryResponse",
     "PortfolioSnapshotResponse",
     "PriceResponse",

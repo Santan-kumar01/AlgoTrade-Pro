@@ -1,5 +1,6 @@
-﻿from decimal import Decimal
-from unittest.mock import AsyncMock
+﻿from datetime import datetime, timezone
+from decimal import Decimal
+from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
 import pytest
@@ -51,7 +52,9 @@ async def test_authenticated_user_can_retrieve_portfolio_risk_alerts(
     mock_analytics_service.get_analytics.return_value = analytics
 
     async def override_get_db():
-        yield AsyncMock()
+        db = AsyncMock()
+        db.add_all = MagicMock()
+        yield db
 
     async def override_current_user():
         return user
@@ -117,8 +120,10 @@ async def test_portfolio_risk_alerts_returns_404_when_wallet_missing(
     mock_analytics_service = AsyncMock()
     mock_wallet_repository.get_wallet_by_user_id.return_value = None
 
+    mock_db = AsyncMock()
+
     async def override_get_db():
-        yield AsyncMock()
+        yield mock_db
 
     async def override_current_user():
         return user
@@ -182,8 +187,10 @@ async def test_portfolio_risk_alerts_returns_422_for_invalid_market_prices(
         MarketPriceValidationError("Invalid market price")
     )
 
+    mock_db = AsyncMock()
+
     async def override_get_db():
-        yield AsyncMock()
+        yield mock_db
 
     async def override_current_user():
         return user
@@ -242,8 +249,10 @@ async def test_portfolio_risk_alerts_returns_500_for_analytics_failure(
         "Internal calculation detail"
     )
 
+    mock_db = AsyncMock()
+
     async def override_get_db():
-        yield AsyncMock()
+        yield mock_db
 
     async def override_current_user():
         return user
@@ -344,8 +353,10 @@ async def test_portfolio_risk_alerts_returns_empty_list_when_risk_score_is_none(
     mock_wallet_repository.get_wallet_by_user_id.return_value = wallet
     mock_analytics_service.get_analytics.return_value = analytics
 
+    mock_db = AsyncMock()
+
     async def override_get_db():
-        yield AsyncMock()
+        yield mock_db
 
     async def override_current_user():
         return user
@@ -377,5 +388,201 @@ async def test_portfolio_risk_alerts_returns_empty_list_when_risk_score_is_none(
         assert response.json()["alerts"] == []
         mock_analytics_service.get_analytics.assert_awaited_once()
 
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_authenticated_user_can_retrieve_risk_alert_history(
+    monkeypatch,
+):
+    from src.models import PortfolioRiskAlert
+
+    user_id = uuid4()
+    wallet_id = uuid4()
+    user = User(
+        id=user_id,
+        email="history@example.com",
+        password_hash="argon2-hash",
+    )
+    wallet = Wallet(
+        id=wallet_id,
+        user_id=user_id,
+        balance=Decimal("1500"),
+        currency="USD",
+    )
+    alert = PortfolioRiskAlert(
+        id=uuid4(),
+        alert_id="a" * 64,
+        wallet_id=wallet_id,
+        severity=RiskAlertSeverity.CRITICAL.value,
+        risk_score=Decimal("95"),
+        risk_level="HIGH",
+        message="Portfolio concentration is high.",
+        risk_factors=["AAPL represents 95% of portfolio value."],
+        created_at=datetime.now(timezone.utc),
+    )
+
+    mock_wallet_repository = AsyncMock()
+    mock_history_repository = AsyncMock()
+    mock_wallet_repository.get_wallet_by_user_id.return_value = wallet
+    mock_history_repository.get_by_wallet.return_value = [alert]
+
+    mock_db = AsyncMock()
+
+    async def override_get_db():
+        yield mock_db
+
+    async def override_current_user():
+        return user
+
+    monkeypatch.setattr(
+        "src.api.portfolio.wallet_repository",
+        mock_wallet_repository,
+    )
+    monkeypatch.setattr(
+        "src.api.portfolio.portfolio_risk_alert_repository",
+        mock_history_repository,
+    )
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_current_user
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.get(
+                "/api/v1/portfolio/risk-alerts/history",
+            )
+
+        assert response.status_code == 200
+        body = response.json()
+        assert len(body) == 1
+        assert body[0]["id"] == str(alert.id)
+        assert body[0]["severity"] == RiskAlertSeverity.CRITICAL.value
+        assert body[0]["risk_score"] == "95"
+        assert body[0]["risk_level"] == "HIGH"
+
+        mock_wallet_repository.get_wallet_by_user_id.assert_awaited_once_with(
+            user_id,
+            mock_db,
+        )
+        mock_history_repository.get_by_wallet.assert_awaited_once_with(
+            wallet_id,
+            mock_db,
+            severity=None,
+            start_at=None,
+            end_at=None,
+            limit=100,
+            offset=0,
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_risk_alert_history_returns_404_when_wallet_missing(
+    monkeypatch,
+):
+    user = User(
+        id=uuid4(),
+        email="missing-history@example.com",
+        password_hash="argon2-hash",
+    )
+
+    mock_wallet_repository = AsyncMock()
+    mock_wallet_repository.get_wallet_by_user_id.return_value = None
+    mock_history_repository = AsyncMock()
+
+    async def override_get_db():
+        yield AsyncMock()
+
+    async def override_current_user():
+        return user
+
+    monkeypatch.setattr(
+        "src.api.portfolio.wallet_repository",
+        mock_wallet_repository,
+    )
+    monkeypatch.setattr(
+        "src.api.portfolio.portfolio_risk_alert_repository",
+        mock_history_repository,
+    )
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_current_user
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.get(
+                "/api/v1/portfolio/risk-alerts/history",
+            )
+
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Wallet not found."
+        mock_history_repository.get_by_wallet.assert_not_awaited()
+    finally:
+        app.dependency_overrides.clear()
+
+
+@pytest.mark.asyncio
+async def test_risk_alert_history_returns_422_for_invalid_severity(
+    monkeypatch,
+):
+    user_id = uuid4()
+    user = User(
+        id=user_id,
+        email="invalid-severity@example.com",
+        password_hash="argon2-hash",
+    )
+    wallet = Wallet(
+        id=uuid4(),
+        user_id=user_id,
+        balance=Decimal("1500"),
+        currency="USD",
+    )
+
+    mock_wallet_repository = AsyncMock()
+    mock_wallet_repository.get_wallet_by_user_id.return_value = wallet
+    mock_history_repository = AsyncMock()
+    mock_history_repository.get_by_wallet.side_effect = ValueError(
+        "Invalid alert severity."
+    )
+
+    async def override_get_db():
+        yield AsyncMock()
+
+    async def override_current_user():
+        return user
+
+    monkeypatch.setattr(
+        "src.api.portfolio.wallet_repository",
+        mock_wallet_repository,
+    )
+    monkeypatch.setattr(
+        "src.api.portfolio.portfolio_risk_alert_repository",
+        mock_history_repository,
+    )
+
+    app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_current_user] = override_current_user
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+        ) as client:
+            response = await client.get(
+                "/api/v1/portfolio/risk-alerts/history",
+                params={"severity": "INVALID"},
+            )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == "Invalid alert severity."
     finally:
         app.dependency_overrides.clear()
