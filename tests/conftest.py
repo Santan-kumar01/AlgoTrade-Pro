@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from src.core.config import settings
-from src.models import Asset, Transaction, User, Wallet
+from src.models import Asset, RiskAuditLog, RiskPolicy, Transaction, User, Wallet
 
 
 TEST_DATABASE_NAME = "algotrade_pro_test"
@@ -92,6 +92,22 @@ async def trading_user(
         yield user, wallet
     finally:
         async with db_session_factory() as cleanup_session:
+            try:
+                await cleanup_session.execute(
+                    text("SET LOCAL algotrade.allow_audit_cleanup = 'on'")
+                )
+            except Exception:
+                pass
+            await cleanup_session.execute(
+                delete(RiskAuditLog).where(
+                    RiskAuditLog.wallet_id == wallet_id
+                )
+            )
+            await cleanup_session.execute(
+                delete(RiskPolicy).where(
+                    RiskPolicy.user_id == user_id
+                )
+            )
             await cleanup_session.execute(
                 delete(Transaction).where(
                     Transaction.wallet_id == wallet_id
@@ -131,6 +147,17 @@ async def trading_asset(
         yield asset
     finally:
         async with db_session_factory() as cleanup_session:
+            try:
+                await cleanup_session.execute(
+                    text("SET LOCAL algotrade.allow_audit_cleanup = 'on'")
+                )
+            except Exception:
+                pass
+            await cleanup_session.execute(
+                delete(RiskAuditLog).where(
+                    RiskAuditLog.asset_id == asset_id
+                )
+            )
             await cleanup_session.execute(
                 delete(Transaction).where(
                     Transaction.asset_id == asset_id
