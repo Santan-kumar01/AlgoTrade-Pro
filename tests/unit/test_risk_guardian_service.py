@@ -265,6 +265,150 @@ def test_stage1_max_order_notional_block_boundary_plus_one_satoshi(risk_service,
     assert result.violations[0].reason_code == RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value
 
 
+@pytest.mark.parametrize(
+    "notional,expected_decision,expected_allowed,expected_code",
+    [
+        # Well below 85% WARN threshold (8,500.00000000) -> ALLOW
+        (Decimal("100.00000000"), RiskDecision.ALLOW, True, None),
+        # Immediately below 85% WARN threshold -> ALLOW
+        (
+            Decimal("8499.99999999"),
+            RiskDecision.ALLOW,
+            True,
+            None,
+        ),
+        # Exactly at 85% WARN threshold -> WARN
+        (
+            Decimal("8500.00000000"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.ORDER_NOTIONAL_APPROACHING_LIMIT.value,
+        ),
+        # Immediately above 85% WARN threshold -> WARN
+        (
+            Decimal("8500.00000001"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.ORDER_NOTIONAL_APPROACHING_LIMIT.value,
+        ),
+        # Immediately below max limit -> WARN (still allowed)
+        (
+            Decimal("9999.99999999"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.ORDER_NOTIONAL_APPROACHING_LIMIT.value,
+        ),
+        # Exactly at max limit -> WARN (allowed by <= max_order_notional policy)
+        (
+            Decimal("10000.00000000"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.ORDER_NOTIONAL_APPROACHING_LIMIT.value,
+        ),
+        # Immediately above max limit (+0.00000001) -> BLOCK
+        (
+            Decimal("10000.00000001"),
+            RiskDecision.BLOCK,
+            False,
+            RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value,
+        ),
+    ],
+)
+def test_stage1_max_order_notional_exact_boundaries(
+    risk_service,
+    mock_asset,
+    risk_policy,
+    notional,
+    expected_decision,
+    expected_allowed,
+    expected_code,
+):
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    result = risk_service.evaluate_stage1(
+        user_id=uuid4(),
+        wallet_id=uuid4(),
+        asset=mock_asset,
+        quantity=notional / Decimal("100.00000000"),
+        submitted_price=Decimal("100.00000000"),
+        submitted_notional=notional,
+        quote=quote,
+        policy=risk_policy,
+    )
+
+    assert result.decision == expected_decision
+    assert result.is_allowed is expected_allowed
+    if expected_code is None:
+        assert result.violations == []
+        assert result.warnings == []
+    elif expected_allowed:
+        assert result.violations == []
+        assert len(result.warnings) == 1
+        assert result.warnings[0].reason_code == expected_code
+    else:
+        assert len(result.violations) == 1
+        assert result.violations[0].reason_code == expected_code
+
+
+def test_stage1_max_order_notional_very_large_decimal_precision(risk_service, mock_asset):
+    large_limit = Decimal("999999999999.99999999")
+    large_policy = RiskPolicy(
+        is_global=True,
+        max_order_notional=large_limit,
+        max_asset_exposure_pct=Decimal("30.00"),
+        daily_loss_limit=Decimal("10000.00000000"),
+        max_trades_per_minute=10,
+        consecutive_loss_threshold=3,
+        cooldown_period_seconds=300,
+        duplicate_order_window_seconds=5,
+        max_price_deviation_pct=Decimal("5.00"),
+        max_quote_age_seconds=60,
+        is_active=True,
+    )
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100000.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    # Exactly at large limit -> allowed (WARN)
+    at_limit = risk_service.evaluate_stage1(
+        user_id=uuid4(),
+        wallet_id=uuid4(),
+        asset=mock_asset,
+        quantity=Decimal("10000000.00000000"),
+        submitted_price=Decimal("100000.00000000"),
+        submitted_notional=large_limit,
+        quote=quote,
+        policy=large_policy,
+    )
+    assert at_limit.decision == RiskDecision.WARN
+    assert at_limit.is_allowed is True
+
+    # 0.00000001 above large limit -> BLOCK (tests no float rounding loss at 20 digits)
+    over_limit = risk_service.evaluate_stage1(
+        user_id=uuid4(),
+        wallet_id=uuid4(),
+        asset=mock_asset,
+        quantity=Decimal("10000000.00000000"),
+        submitted_price=Decimal("100000.00000000"),
+        submitted_notional=large_limit + Decimal("0.00000001"),
+        quote=quote,
+        policy=large_policy,
+    )
+    assert over_limit.decision == RiskDecision.BLOCK
+    assert over_limit.is_allowed is False
+    assert over_limit.violations[0].reason_code == RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value
+
+
 # ==============================================================================
 # 3. Stage 1: Stale Price & Adverse Price Deviation Tests
 # ==============================================================================

@@ -8,6 +8,7 @@ import pytest
 from src.core.exceptions import (
     AssetExposureExceededError,
     DailyLossLimitExceededError,
+    InvalidTradeAmountError,
     OrderNotionalExceededError,
     RiskBlockedError,
     StalePriceError,
@@ -278,3 +279,95 @@ async def test_execute_sell_allowed_when_daily_loss_limit_exceeded(risk_trading_
     # Wallet credited
     new_balance = setup["wallet_repo"].update_balance.await_args[0][1]
     assert new_balance - initial_balance == tx.total_amount
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order_method", ["execute_buy", "execute_sell"])
+@pytest.mark.parametrize(
+    "quantity,price",
+    [
+        (Decimal("0"), Decimal("10000.00000000")),
+        (Decimal("-1.00000000"), Decimal("10000.00000000")),
+        (Decimal("1.00000000"), Decimal("0")),
+        (Decimal("1.00000000"), Decimal("-100.00000000")),
+        (Decimal("1.123456789"), Decimal("10000.00000000")),  # > 8 decimal places qty
+        (Decimal("1.00000000"), Decimal("10000.123456789")),  # > 8 decimal places price
+        (Decimal("1.12345"), Decimal("100.12345")),  # product has 10 decimal places
+        (Decimal("NaN"), Decimal("10000.00000000")),
+        (Decimal("Infinity"), Decimal("10000.00000000")),
+        (Decimal("1.00000000"), Decimal("-Infinity")),
+        (Decimal("100000000000000000"), Decimal("1.00000000")),  # > 16 whole digits
+    ],
+)
+async def test_risk_guardian_rejects_invalid_amounts_and_precision_for_buy_and_sell(
+    risk_trading_setup,
+    order_method,
+    quantity,
+    price,
+):
+    setup = risk_trading_setup
+    method = getattr(setup["service"], order_method)
+
+    with pytest.raises(InvalidTradeAmountError):
+        await method(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=quantity,
+            price=price,
+            session=setup["session"],
+        )
+
+    setup["wallet_repo"].update_balance.assert_not_called()
+    setup["trading_repo"].create_transaction.assert_not_called()
+    setup["risk_repo"].save_audit_log.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order_method", ["execute_buy", "execute_sell"])
+async def test_max_order_notional_blocks_exact_over_limit_for_buy_and_sell(
+    risk_trading_setup,
+    order_method,
+):
+    setup = risk_trading_setup
+    # policy.max_order_notional = 15,000.00000000; market_quote = 10,000.00000000
+    # 1.50000001 * 10,000 = 15,000.00010000 > 15,000 -> BLOCK in Stage 1
+    method = getattr(setup["service"], order_method)
+
+    with pytest.raises(OrderNotionalExceededError) as exc_info:
+        await method(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("1.50000001"),
+            price=Decimal("10000.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value
+    setup["session"].begin.assert_not_called()
+    setup["wallet_repo"].update_balance.assert_not_called()
+    setup["trading_repo"].create_transaction.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order_method", ["execute_buy", "execute_sell"])
+async def test_max_order_notional_allows_exact_limit_for_buy_and_sell(
+    risk_trading_setup,
+    order_method,
+):
+    setup = risk_trading_setup
+    # 1.50000000 * 10,000.00000000 = 15,000.00000000 == max_order_notional
+    method = getattr(setup["service"], order_method)
+
+    tx = await method(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=Decimal("1.50000000"),
+        price=Decimal("10000.00000000"),
+        session=setup["session"],
+    )
+
+    assert tx.total_amount == Decimal("15000.00000000")
+    setup["trading_repo"].create_transaction.assert_awaited_once()
+    setup["risk_repo"].save_audit_log.assert_awaited_once()
