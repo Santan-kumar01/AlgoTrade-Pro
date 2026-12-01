@@ -3,7 +3,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -88,22 +88,7 @@ async def trading_user(
         await session.refresh(wallet)
         wallet_id = wallet.id
 
-    try:
-        yield user, wallet
-    finally:
-        async with db_session_factory() as cleanup_session:
-            await cleanup_session.execute(
-                delete(Transaction).where(
-                    Transaction.wallet_id == wallet_id
-                )
-            )
-            await cleanup_session.execute(
-                delete(Wallet).where(Wallet.id == wallet_id)
-            )
-            await cleanup_session.execute(
-                delete(User).where(User.id == user_id)
-            )
-            await cleanup_session.commit()
+    yield user, wallet
 
 
 @pytest.fixture
@@ -127,16 +112,4 @@ async def trading_asset(
         await session.commit()
         await session.refresh(asset)
 
-    try:
-        yield asset
-    finally:
-        async with db_session_factory() as cleanup_session:
-            await cleanup_session.execute(
-                delete(Transaction).where(
-                    Transaction.asset_id == asset_id
-                )
-            )
-            await cleanup_session.execute(
-                delete(Asset).where(Asset.id == asset_id)
-            )
-            await cleanup_session.commit()
+    yield asset
