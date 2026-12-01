@@ -10,6 +10,7 @@ from src.core.exceptions import (
     ConsecutiveLossCooldownActiveError,
     DailyLossLimitExceededError,
     DuplicateOrderError,
+    InvalidTradeAmountError,
     OrderNotionalExceededError,
     PriceDeviationExceededError,
     RiskBlockedError,
@@ -625,6 +626,204 @@ def test_stage1_stale_quote_exact_age_boundary(risk_service, mock_asset, risk_po
     assert allowed_res.is_allowed is True
     assert blocked_res.decision == RiskDecision.BLOCK
     assert blocked_res.violations[0].reason_code == RiskReasonCode.STALE_MARKET_PRICE.value
+
+
+@pytest.mark.parametrize(
+    "market_price,submitted_price,expected_decision,expected_allowed",
+    [
+        # Exact 5.00% below market -> ALLOW
+        (Decimal("100.00000000"), Decimal("95.00000000"), RiskDecision.ALLOW, True),
+        # Just inside 5.00% below market -> ALLOW
+        (Decimal("100.00000000"), Decimal("95.00000001"), RiskDecision.ALLOW, True),
+        # Just beyond 5.00% below market -> BLOCK (adverse SELL)
+        (Decimal("100.00000000"), Decimal("94.99999999"), RiskDecision.BLOCK, False),
+        # Repeating fraction exact 5.00% below market -> ALLOW
+        (Decimal("3.00000000"), Decimal("2.85000000"), RiskDecision.ALLOW, True),
+        # Repeating fraction > 5.00% below market -> BLOCK
+        (Decimal("3.00000000"), Decimal("2.84999999"), RiskDecision.BLOCK, False),
+        # Favorable SELL well above market (+20%) must NOT be blocked in Stage 1
+        (Decimal("100.00000000"), Decimal("120.00000000"), RiskDecision.ALLOW, True),
+    ],
+)
+def test_stage1_sell_price_deviation_boundaries_and_favorable_passthrough(
+    risk_service,
+    mock_asset,
+    risk_policy,
+    market_price,
+    submitted_price,
+    expected_decision,
+    expected_allowed,
+):
+    quote = PriceResponse(
+        symbol="BTC",
+        price=market_price,
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    result = risk_service.evaluate_stage1(
+        user_id=uuid4(),
+        wallet_id=uuid4(),
+        asset=mock_asset,
+        quantity=Decimal("1.00000000"),
+        submitted_price=submitted_price,
+        submitted_notional=submitted_price,
+        quote=quote,
+        policy=risk_policy,
+        order_type="SELL",
+    )
+
+    assert result.decision == expected_decision
+    assert result.is_allowed is expected_allowed
+    if not expected_allowed:
+        assert result.violations[0].reason_code == RiskReasonCode.PRICE_DEVIATION_EXCEEDED.value
+    else:
+        assert result.violations == []
+
+
+@pytest.mark.parametrize(
+    "bad_quote_price",
+    [Decimal("0"), Decimal("-100.00000000"), Decimal("NaN"), Decimal("Infinity")],
+)
+def test_stage1_invalid_quote_price_blocks_cleanly_without_math_error(
+    risk_service,
+    mock_asset,
+    risk_policy,
+    bad_quote_price,
+):
+    quote = PriceResponse.model_construct(
+        symbol="BTC",
+        price=bad_quote_price,
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    result = risk_service.evaluate_stage1(
+        user_id=uuid4(),
+        wallet_id=uuid4(),
+        asset=mock_asset,
+        quantity=Decimal("1.00000000"),
+        submitted_price=Decimal("100.00000000"),
+        submitted_notional=Decimal("100.00000000"),
+        quote=quote,
+        policy=risk_policy,
+        order_type="BUY",
+    )
+
+    assert result.decision == RiskDecision.BLOCK
+    assert result.violations[0].reason_code == RiskReasonCode.STALE_MARKET_PRICE.value
+
+
+@pytest.mark.parametrize(
+    "qty,price,notional",
+    [
+        (Decimal("0"), Decimal("100"), Decimal("100")),
+        (Decimal("-1"), Decimal("100"), Decimal("100")),
+        (Decimal("1"), Decimal("0"), Decimal("100")),
+        (Decimal("1"), Decimal("-100"), Decimal("100")),
+        (Decimal("1"), Decimal("100"), Decimal("0")),
+        (Decimal("1"), Decimal("100"), Decimal("-100")),
+        (Decimal("NaN"), Decimal("100"), Decimal("100")),
+        (Decimal("1"), Decimal("Infinity"), Decimal("100")),
+        (Decimal("1"), Decimal("100"), Decimal("-Infinity")),
+    ],
+)
+def test_stage1_rejects_non_positive_or_non_finite_inputs(
+    risk_service,
+    mock_asset,
+    risk_policy,
+    qty,
+    price,
+    notional,
+):
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    with pytest.raises(InvalidTradeAmountError):
+        risk_service.evaluate_stage1(
+            user_id=uuid4(),
+            wallet_id=uuid4(),
+            asset=mock_asset,
+            quantity=qty,
+            submitted_price=price,
+            submitted_notional=notional,
+            quote=quote,
+            policy=risk_policy,
+        )
+
+
+@pytest.mark.parametrize(
+    "submitted_price,market_price",
+    [
+        (Decimal("0"), Decimal("100")),
+        (Decimal("-50"), Decimal("100")),
+        (Decimal("100"), Decimal("0")),
+        (Decimal("100"), Decimal("-10")),
+        (Decimal("NaN"), Decimal("100")),
+        (Decimal("100"), Decimal("Infinity")),
+    ],
+)
+def test_resolve_execution_price_rejects_invalid_prices(
+    risk_service,
+    submitted_price,
+    market_price,
+):
+    with pytest.raises(InvalidTradeAmountError):
+        risk_service.resolve_execution_price(
+            order_type="BUY",
+            submitted_price=submitted_price,
+            market_price=market_price,
+        )
+
+
+@pytest.mark.asyncio
+async def test_stage2_blocks_when_repricing_pushes_execution_notional_over_max_limit(
+    risk_service,
+    mock_wallet,
+    mock_asset,
+    risk_policy,
+):
+    session = MagicMock()
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("12000.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_service.risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=Decimal("0"))
+    risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(return_value=(0, None))
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(return_value={})
+
+    # Submitted notional was 9,000 (<= 10,000), but repricing adjusted to 12,000 (> 10,000 limit)
+    result = await risk_service.evaluate_stage2(
+        user_id=mock_wallet.user_id,
+        wallet=mock_wallet,
+        asset=mock_asset,
+        order_type="BUY",
+        quantity=Decimal("1.00000000"),
+        execution_price=Decimal("12000.00000000"),
+        execution_notional=Decimal("12000.00000000"),
+        submitted_price=Decimal("9000.00000000"),
+        submitted_notional=Decimal("9000.00000000"),
+        market_quote=quote,
+        policy=risk_policy,
+        session=session,
+    )
+
+    assert result.decision == RiskDecision.BLOCK
+    assert result.is_allowed is False
+    assert any(v.reason_code == RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value for v in result.violations)
 
 
 # ==============================================================================

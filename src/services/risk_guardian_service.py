@@ -12,6 +12,7 @@ from src.core.exceptions import (
     ConsecutiveLossCooldownActiveError,
     DailyLossLimitExceededError,
     DuplicateOrderError,
+    InvalidTradeAmountError,
     OrderNotionalExceededError,
     PriceDeviationExceededError,
     RiskBlockedError,
@@ -68,6 +69,60 @@ class RiskGuardianService:
     def _effective_policy(policy: RiskPolicy | None) -> RiskPolicy:
         return policy if policy is not None else DEFAULT_SYSTEM_POLICY
 
+    @staticmethod
+    def _normalize_order_type(order_type: str) -> str:
+        normalized = order_type.upper()
+        if normalized not in {"BUY", "SELL"}:
+            raise ValueError(f"Unsupported order_type: {order_type!r}. Expected 'BUY' or 'SELL'.")
+        return normalized
+
+    @staticmethod
+    def _validate_positive_decimal(value: Any, field_name: str) -> Decimal:
+        if not isinstance(value, Decimal) or not value.is_finite() or value <= ZERO:
+            raise InvalidTradeAmountError(
+                f"{field_name} must be a finite positive Decimal value."
+            )
+        return value
+
+    @staticmethod
+    def _evaluate_order_notional(
+        notional: Decimal,
+        max_order_notional: Decimal,
+        label: str = "Order notional",
+    ) -> tuple[list[RiskViolationDetail], list[RiskViolationDetail]]:
+        violations: list[RiskViolationDetail] = []
+        warnings: list[RiskViolationDetail] = []
+
+        with localcontext() as context:
+            context.prec = 60
+            warn_threshold = max_order_notional * Decimal("0.85")
+
+        if notional > max_order_notional:
+            violations.append(
+                RiskViolationDetail(
+                    rule_name="MaxOrderNotional",
+                    reason_code=RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value,
+                    message=(
+                        f"{label} {notional} exceeds maximum permitted limit "
+                        f"{max_order_notional}."
+                    ),
+                    threshold=max_order_notional,
+                    actual_value=notional,
+                )
+            )
+        elif notional >= warn_threshold:
+            warnings.append(
+                RiskViolationDetail(
+                    rule_name="MaxOrderNotional",
+                    reason_code=RiskReasonCode.ORDER_NOTIONAL_APPROACHING_LIMIT.value,
+                    message="Order notional is approaching the configured maximum limit.",
+                    threshold=max_order_notional,
+                    actual_value=notional,
+                )
+            )
+
+        return violations, warnings
+
     def resolve_execution_price(
         self,
         order_type: str,
@@ -80,10 +135,14 @@ class RiskGuardianService:
         - If SELL submitted_price > market_price: repriced to market_price (favorable fill).
         - Otherwise returns submitted_price unchanged.
         """
+        normalized_order_type = self._normalize_order_type(order_type)
+        self._validate_positive_decimal(submitted_price, "Submitted price")
+        self._validate_positive_decimal(market_price, "Market price")
+
         warnings: list[RiskViolationDetail] = []
         execution_price = submitted_price
 
-        if order_type == "BUY" and submitted_price < market_price:
+        if normalized_order_type == "BUY" and submitted_price < market_price:
             execution_price = market_price
             warnings.append(
                 RiskViolationDetail(
@@ -97,7 +156,7 @@ class RiskGuardianService:
                     actual_value=submitted_price,
                 )
             )
-        elif order_type == "SELL" and submitted_price > market_price:
+        elif normalized_order_type == "SELL" and submitted_price > market_price:
             execution_price = market_price
             warnings.append(
                 RiskViolationDetail(
@@ -124,14 +183,20 @@ class RiskGuardianService:
         submitted_notional: Decimal,
         quote: PriceResponse | None,
         policy: RiskPolicy | None = None,
+        order_type: str = "BUY",
     ) -> RiskEvaluationResult:
         """Stage 1: Pre-lock validation outside of database transactions.
 
         Evaluates:
         1. Maximum Order Notional (using submitted notional)
-        2. Stale Price (quote age)
+        2. Stale / Invalid Market Quote (quote age & finite positive price)
         3. Adverse Price Deviation (overpaying on BUY or underselling on SELL)
         """
+        normalized_order_type = self._normalize_order_type(order_type)
+        self._validate_positive_decimal(quantity, "Quantity")
+        self._validate_positive_decimal(submitted_price, "Submitted price")
+        self._validate_positive_decimal(submitted_notional, "Submitted notional")
+
         eff_policy = self._effective_policy(policy)
         violations: list[RiskViolationDetail] = []
         warnings: list[RiskViolationDetail] = []
@@ -140,6 +205,7 @@ class RiskGuardianService:
             "wallet_id": str(wallet_id),
             "asset_id": str(asset.id),
             "symbol": asset.symbol,
+            "order_type": normalized_order_type,
             "submitted_price": str(submitted_price),
             "submitted_notional": str(submitted_notional),
         }
@@ -147,32 +213,16 @@ class RiskGuardianService:
         # ----------------------------------------------------------------------
         # 1. Maximum Order Notional Check
         # ----------------------------------------------------------------------
-        if submitted_notional > eff_policy.max_order_notional:
-            violations.append(
-                RiskViolationDetail(
-                    rule_name="MaxOrderNotional",
-                    reason_code=RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value,
-                    message=(
-                        f"Order notional {submitted_notional} exceeds maximum permitted limit "
-                        f"{eff_policy.max_order_notional}."
-                    ),
-                    threshold=eff_policy.max_order_notional,
-                    actual_value=submitted_notional,
-                )
-            )
-        elif submitted_notional >= eff_policy.max_order_notional * Decimal("0.85"):
-            warnings.append(
-                RiskViolationDetail(
-                    rule_name="MaxOrderNotional",
-                    reason_code=RiskReasonCode.ORDER_NOTIONAL_APPROACHING_LIMIT.value,
-                    message="Order notional is approaching the configured maximum limit.",
-                    threshold=eff_policy.max_order_notional,
-                    actual_value=submitted_notional,
-                )
-            )
+        notional_violations, notional_warnings = self._evaluate_order_notional(
+            notional=submitted_notional,
+            max_order_notional=eff_policy.max_order_notional,
+            label="Order notional",
+        )
+        violations.extend(notional_violations)
+        warnings.extend(notional_warnings)
 
         # ----------------------------------------------------------------------
-        # 2. Market Quote Staleness & Adverse Price Deviation Check
+        # 2. Market Quote Staleness, Validity & Adverse Price Deviation Check
         # ----------------------------------------------------------------------
         if quote is None:
             violations.append(
@@ -206,25 +256,49 @@ class RiskGuardianService:
                     )
                 )
 
-            # Check adverse deviation
-            with localcontext() as context:
-                context.prec = 60
-                market_price = quote.price
-                if submitted_price > market_price:
-                    adverse_dev = ((submitted_price - market_price) / market_price) * HUNDRED
-                    if adverse_dev > eff_policy.max_price_deviation_pct:
-                        violations.append(
-                            RiskViolationDetail(
-                                rule_name="PriceDeviation",
-                                reason_code=RiskReasonCode.PRICE_DEVIATION_EXCEEDED.value,
-                                message=(
-                                    f"BUY price {submitted_price} exceeds market quote {market_price} "
-                                    f"by {adverse_dev:.2f}% (limit: {eff_policy.max_price_deviation_pct}%)."
-                                ),
-                                threshold=eff_policy.max_price_deviation_pct,
-                                actual_value=adverse_dev,
-                            )
+            market_price = quote.price
+            if (
+                not isinstance(market_price, Decimal)
+                or not market_price.is_finite()
+                or market_price <= ZERO
+            ):
+                violations.append(
+                    RiskViolationDetail(
+                        rule_name="StalePrice",
+                        reason_code=RiskReasonCode.STALE_MARKET_PRICE.value,
+                        message=f"Invalid market price quote for symbol {asset.symbol}.",
+                    )
+                )
+            else:
+                # Check adverse deviation directionally by order_type
+                with localcontext() as context:
+                    context.prec = 60
+                    adverse_dev: Decimal | None = None
+                    if normalized_order_type == "BUY" and submitted_price > market_price:
+                        adverse_dev = ((submitted_price - market_price) / market_price) * HUNDRED
+                        dev_msg = (
+                            f"BUY price {submitted_price} exceeds market quote {market_price} "
+                            f"by {adverse_dev:.2f}% (limit: {eff_policy.max_price_deviation_pct}%)."
                         )
+                    elif normalized_order_type == "SELL" and submitted_price < market_price:
+                        adverse_dev = ((market_price - submitted_price) / market_price) * HUNDRED
+                        dev_msg = (
+                            f"SELL price {submitted_price} is below market quote {market_price} "
+                            f"by {adverse_dev:.2f}% (limit: {eff_policy.max_price_deviation_pct}%)."
+                        )
+
+                    if adverse_dev is not None:
+                        metadata["adverse_deviation_pct"] = str(adverse_dev)
+                        if adverse_dev > eff_policy.max_price_deviation_pct:
+                            violations.append(
+                                RiskViolationDetail(
+                                    rule_name="PriceDeviation",
+                                    reason_code=RiskReasonCode.PRICE_DEVIATION_EXCEEDED.value,
+                                    message=dev_msg,
+                                    threshold=eff_policy.max_price_deviation_pct,
+                                    actual_value=adverse_dev,
+                                )
+                            )
 
         decision = RiskDecision.BLOCK if violations else (RiskDecision.WARN if warnings else RiskDecision.ALLOW)
         return RiskEvaluationResult(
@@ -256,12 +330,20 @@ class RiskGuardianService:
         """Stage 2: Post-lock validation under wallet FOR UPDATE serialization.
 
         Evaluates:
+        0. Effective Execution Order Notional (prevents repricing from bypassing max notional)
         1. Duplicate Order Identity (idempotency key & window collision)
         2. Trade Velocity / Frequency (rolling 60s window)
         3. Daily Loss Limit (net realized loss for UTC calendar day)
         4. Consecutive Loss Cooldown (completed position lifecycles)
         5. Maximum Asset Exposure (post-trade concentration)
         """
+        normalized_order_type = self._normalize_order_type(order_type)
+        self._validate_positive_decimal(quantity, "Quantity")
+        self._validate_positive_decimal(execution_price, "Execution price")
+        self._validate_positive_decimal(execution_notional, "Execution notional")
+        self._validate_positive_decimal(submitted_price, "Submitted price")
+        self._validate_positive_decimal(submitted_notional, "Submitted notional")
+
         eff_policy = self._effective_policy(policy)
         violations: list[RiskViolationDetail] = []
         warnings: list[RiskViolationDetail] = []
@@ -272,14 +354,26 @@ class RiskGuardianService:
             "user_id": str(user_id),
             "wallet_id": str(wallet.id),
             "asset_id": str(asset.id),
-            "order_type": order_type,
+            "order_type": normalized_order_type,
             "quantity": str(quantity),
             "submitted_price": str(submitted_price),
             "submitted_notional": str(submitted_notional),
             "execution_price": str(execution_price),
             "execution_notional": str(execution_notional),
+            "market_quote_price": str(market_quote.price),
             "idempotency_key": idempotency_key,
         }
+
+        # ----------------------------------------------------------------------
+        # 0. Post-Repricing Maximum Order Notional Check
+        # ----------------------------------------------------------------------
+        notional_violations, notional_warnings = self._evaluate_order_notional(
+            notional=execution_notional,
+            max_order_notional=eff_policy.max_order_notional,
+            label="Execution order notional",
+        )
+        violations.extend(notional_violations)
+        warnings.extend(notional_warnings)
 
         # ----------------------------------------------------------------------
         # 1. Duplicate Order Identity Check

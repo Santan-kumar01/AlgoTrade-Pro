@@ -389,6 +389,7 @@ class TradingService:
             submitted_notional=submitted_notional,
             quote=market_quote,
             policy=policy,
+            order_type="BUY",
         )
 
         if stage1_result.decision == RiskDecision.BLOCK:
@@ -420,6 +421,7 @@ class TradingService:
                     submitted_price=price,
                     market_price=market_quote.price,
                 )
+                self._validate_amount(execution_price, 16, "Execution price")
                 execution_notional = self._calculate_total(quantity, execution_price)
 
                 stage2_result = await self.risk_service.evaluate_stage2(
@@ -438,6 +440,7 @@ class TradingService:
                     idempotency_key=idempotency_key,
                 )
                 stage2_result.warnings.extend(price_warnings)
+                stage2_result.metadata["price_adjusted"] = len(price_warnings) > 0
                 if stage2_result.decision != RiskDecision.BLOCK and stage2_result.warnings:
                     stage2_result.decision = RiskDecision.WARN
 
@@ -714,6 +717,7 @@ class TradingService:
             submitted_notional=submitted_notional,
             quote=market_quote,
             policy=policy,
+            order_type="SELL",
         )
 
         if stage1_result.decision == RiskDecision.BLOCK:
@@ -745,6 +749,7 @@ class TradingService:
                     submitted_price=price,
                     market_price=market_quote.price,
                 )
+                self._validate_amount(execution_price, 16, "Execution price")
                 execution_notional = self._calculate_total(quantity, execution_price)
 
                 stage2_result = await self.risk_service.evaluate_stage2(
@@ -763,6 +768,7 @@ class TradingService:
                     idempotency_key=idempotency_key,
                 )
                 stage2_result.warnings.extend(price_warnings)
+                stage2_result.metadata["price_adjusted"] = len(price_warnings) > 0
                 if stage2_result.decision != RiskDecision.BLOCK and stage2_result.warnings:
                     stage2_result.decision = RiskDecision.WARN
 

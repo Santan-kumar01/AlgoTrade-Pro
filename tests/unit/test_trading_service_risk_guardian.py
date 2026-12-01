@@ -10,6 +10,7 @@ from src.core.exceptions import (
     DailyLossLimitExceededError,
     InvalidTradeAmountError,
     OrderNotionalExceededError,
+    PriceDeviationExceededError,
     RiskBlockedError,
     StalePriceError,
     TradingFrequencyExceededError,
@@ -444,6 +445,136 @@ async def test_missing_market_quote_blocks_with_stale_price_error(
             asset_id=setup["asset_id"],
             quantity=Decimal("1.00000000"),
             price=Decimal("10000.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.STALE_MARKET_PRICE.value
+    setup["session"].begin.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_sell_adverse_deviation_blocked_with_audit(risk_trading_setup):
+    setup = risk_trading_setup
+    # Market quote = 10,000; SELL at 9,400 (-6% adverse undersell > 5% limit) -> BLOCK in Stage 1
+    with pytest.raises(PriceDeviationExceededError) as exc_info:
+        await setup["service"].execute_sell(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("1.00000000"),
+            price=Decimal("9400.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.PRICE_DEVIATION_EXCEEDED.value
+    setup["session"].begin.assert_not_called()
+    setup["wallet_repo"].update_balance.assert_not_called()
+    setup["trading_repo"].create_transaction.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_sell_favorable_above_deviation_pct_is_repriced_not_blocked(
+    risk_trading_setup,
+):
+    setup = risk_trading_setup
+    # Market quote = 10,000; SELL at 12,000 (+20% favorable, NOT adverse) -> allowed in Stage 1, repriced to 10,000
+    submitted_price = Decimal("12000.00000000")
+    initial_balance = setup["wallet"].balance
+
+    tx = await setup["service"].execute_sell(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=Decimal("1.00000000"),
+        price=submitted_price,
+        session=setup["session"],
+    )
+
+    assert tx.price == Decimal("10000.00000000")
+    assert tx.total_amount == Decimal("10000.00000000")
+    new_balance = setup["wallet_repo"].update_balance.await_args[0][1]
+    assert new_balance - initial_balance == tx.total_amount
+
+    audit_log = setup["risk_repo"].save_audit_log.await_args[0][0]
+    assert audit_log.decision == RiskDecision.WARN.value
+    assert audit_log.requested_price == submitted_price
+    assert audit_log.execution_price == Decimal("10000.00000000")
+    assert audit_log.risk_metadata["price_adjusted"] is True
+    assert RiskReasonCode.FAVORABLE_PRICE_ADJUSTED_TO_MARKET.value in audit_log.violated_rules
+
+
+@pytest.mark.asyncio
+async def test_favorable_buy_repricing_cannot_bypass_max_order_notional(risk_trading_setup):
+    setup = risk_trading_setup
+    # max_order_notional = 15,000; market quote = 10,000
+    # BUY 2.0 @ submitted 7,000 => submitted_notional = 14,000 (<= 15,000, passes Stage 1)
+    # Phase 2 reprices BUY to market 10,000 => execution_notional = 20,000 (> 15,000!)
+    # Must BLOCK in Stage 2, roll back transaction, and persist BLOCK audit with execution_notional=20,000
+    with pytest.raises(OrderNotionalExceededError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("2.00000000"),
+            price=Decimal("7000.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.ORDER_NOTIONAL_EXCEEDED.value
+    setup["session"].rollback.assert_awaited_once()
+    setup["wallet_repo"].update_balance.assert_not_called()
+    setup["trading_repo"].create_transaction.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+    audit_kwargs = setup["risk_service"].persist_blocked_audit.await_args.kwargs
+    assert audit_kwargs["submitted_price"] == Decimal("7000.00000000")
+    assert audit_kwargs["execution_price"] == Decimal("10000.00000000")
+    assert audit_kwargs["total_notional"] == Decimal("20000.00000000")
+
+
+@pytest.mark.asyncio
+async def test_favorable_buy_repricing_propagates_notional_approaching_warning(risk_trading_setup):
+    setup = risk_trading_setup
+    # max_order_notional = 15,000 (85% warn threshold = 12,750); market quote = 10,000
+    # BUY 1.3 @ submitted 9,500 => submitted_notional = 12,350 (< 12,750, Stage 1 ALLOW)
+    # Repriced to 10,000 => execution_notional = 13,000 (>= 12,750, WARN!)
+    tx = await setup["service"].execute_buy(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=Decimal("1.30000000"),
+        price=Decimal("9500.00000000"),
+        session=setup["session"],
+    )
+
+    assert tx.price == Decimal("10000.00000000")
+    assert tx.total_amount == Decimal("13000.00000000")
+    audit_log = setup["risk_repo"].save_audit_log.await_args[0][0]
+    assert audit_log.decision == RiskDecision.WARN.value
+    assert RiskReasonCode.ORDER_NOTIONAL_APPROACHING_LIMIT.value in audit_log.violated_rules
+    assert RiskReasonCode.FAVORABLE_PRICE_ADJUSTED_TO_MARKET.value in audit_log.violated_rules
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_price", [Decimal("0"), Decimal("-5.00"), Decimal("NaN")])
+async def test_invalid_market_quote_price_blocks_cleanly_in_trading_service(
+    risk_trading_setup,
+    bad_price,
+):
+    setup = risk_trading_setup
+    setup["pricing_service"].get_price = AsyncMock(
+        return_value=PriceResponse.model_construct(
+            symbol="BTC",
+            price=bad_price,
+            currency="USD",
+            timestamp=datetime.now(timezone.utc),
+            source="simulated",
+        )
+    )
+
+    with pytest.raises(StalePriceError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("1.00000000"),
+            price=Decimal("100.00000000"),
             session=setup["session"],
         )
 
