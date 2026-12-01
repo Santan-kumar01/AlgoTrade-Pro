@@ -371,3 +371,82 @@ async def test_max_order_notional_allows_exact_limit_for_buy_and_sell(
     assert tx.total_amount == Decimal("15000.00000000")
     setup["trading_repo"].create_transaction.assert_awaited_once()
     setup["risk_repo"].save_audit_log.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_execute_sell_favorable_price_reprices_to_market_with_parity_and_warn(
+    risk_trading_setup,
+):
+    setup = risk_trading_setup
+    # Market quote = 10,000.00000000; submitted SELL = 10,400.00000000 (favorable, within 5% of market)
+    # Execution price must adjust to market_price (10,000.00000000), audit records WARN and requested vs execution
+    quantity = Decimal("1.00000000")
+    submitted_price = Decimal("10400.00000000")
+    initial_balance = setup["wallet"].balance
+
+    tx = await setup["service"].execute_sell(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=quantity,
+        price=submitted_price,
+        session=setup["session"],
+    )
+
+    assert tx.price == Decimal("10000.00000000")
+    assert tx.total_amount == Decimal("10000.00000000")
+
+    new_balance = setup["wallet_repo"].update_balance.await_args[0][1]
+    assert new_balance - initial_balance == tx.total_amount
+
+    setup["risk_repo"].save_audit_log.assert_awaited_once()
+    audit_log = setup["risk_repo"].save_audit_log.await_args[0][0]
+    assert audit_log.decision == RiskDecision.WARN.value
+    assert audit_log.requested_price == submitted_price
+    assert audit_log.execution_price == Decimal("10000.00000000")
+    assert audit_log.total_notional == Decimal("10000.00000000")
+    assert RiskReasonCode.FAVORABLE_PRICE_ADJUSTED_TO_MARKET.value in audit_log.violated_rules
+    assert audit_log.risk_metadata["submitted_price"] == str(submitted_price)
+    assert audit_log.risk_metadata["execution_price"] == "10000.00000000"
+
+
+@pytest.mark.asyncio
+async def test_execute_buy_adverse_deviation_blocked_with_audit(risk_trading_setup):
+    setup = risk_trading_setup
+    # Market quote = 10,000; BUY at 10,600 (+6% > 5% limit) -> BLOCK in Stage 1
+    with pytest.raises(RiskBlockedError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("1.00000000"),
+            price=Decimal("10600.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.PRICE_DEVIATION_EXCEEDED.value
+    setup["session"].begin.assert_not_called()
+    setup["wallet_repo"].update_balance.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order_method", ["execute_buy", "execute_sell"])
+async def test_missing_market_quote_blocks_with_stale_price_error(
+    risk_trading_setup,
+    order_method,
+):
+    setup = risk_trading_setup
+    setup["pricing_service"].get_price = AsyncMock(return_value=None)
+    method = getattr(setup["service"], order_method)
+
+    with pytest.raises(StalePriceError) as exc_info:
+        await method(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("1.00000000"),
+            price=Decimal("10000.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.STALE_MARKET_PRICE.value
+    setup["session"].begin.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()

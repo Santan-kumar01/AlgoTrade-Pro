@@ -526,6 +526,107 @@ def test_stage1_adverse_price_deviation_within_threshold_allowed(risk_service, m
     assert result.decision == RiskDecision.ALLOW
 
 
+@pytest.mark.parametrize(
+    "market_price,submitted_price,expected_decision,expected_allowed",
+    [
+        # Exact 5.00% threshold -> ALLOW
+        (Decimal("100.00000000"), Decimal("105.00000000"), RiskDecision.ALLOW, True),
+        # Just below 5.00% threshold -> ALLOW
+        (Decimal("100.00000000"), Decimal("104.99999999"), RiskDecision.ALLOW, True),
+        # Just above 5.00% threshold -> BLOCK
+        (Decimal("100.00000000"), Decimal("105.00000001"), RiskDecision.BLOCK, False),
+        # Non-power-of-10 repeating decimal exact 5.00% -> ALLOW
+        (Decimal("3.00000000"), Decimal("3.15000000"), RiskDecision.ALLOW, True),
+        # Non-power-of-10 repeating decimal 5.000000333...% -> BLOCK (no float/premature rounding)
+        (Decimal("3.00000000"), Decimal("3.15000001"), RiskDecision.BLOCK, False),
+        # Larger divisor repeating fraction -> BLOCK
+        (Decimal("300.00000000"), Decimal("315.00000001"), RiskDecision.BLOCK, False),
+    ],
+)
+def test_stage1_buy_adverse_price_deviation_precision_boundaries(
+    risk_service,
+    mock_asset,
+    risk_policy,
+    market_price,
+    submitted_price,
+    expected_decision,
+    expected_allowed,
+):
+    quote = PriceResponse(
+        symbol="BTC",
+        price=market_price,
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    result = risk_service.evaluate_stage1(
+        user_id=uuid4(),
+        wallet_id=uuid4(),
+        asset=mock_asset,
+        quantity=Decimal("1.00000000"),
+        submitted_price=submitted_price,
+        submitted_notional=submitted_price,
+        quote=quote,
+        policy=risk_policy,
+    )
+
+    assert result.decision == expected_decision
+    assert result.is_allowed is expected_allowed
+    if not expected_allowed:
+        assert len(result.violations) == 1
+        assert result.violations[0].reason_code == RiskReasonCode.PRICE_DEVIATION_EXCEEDED.value
+    else:
+        assert result.violations == []
+
+
+def test_stage1_stale_quote_exact_age_boundary(risk_service, mock_asset, risk_policy):
+    fixed_now = datetime(2026, 12, 1, 12, 1, 0, tzinfo=timezone.utc)
+    # max_quote_age_seconds = 60
+    exact_boundary_quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100.00000000"),
+        currency="USD",
+        timestamp=fixed_now - timedelta(seconds=60),
+        source="simulated",
+    )
+    just_stale_quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100.00000000"),
+        currency="USD",
+        timestamp=fixed_now - timedelta(seconds=60, microseconds=1),
+        source="simulated",
+    )
+
+    with patch("src.services.risk_guardian_service.datetime") as mock_dt:
+        mock_dt.now.return_value = fixed_now
+        allowed_res = risk_service.evaluate_stage1(
+            user_id=uuid4(),
+            wallet_id=uuid4(),
+            asset=mock_asset,
+            quantity=Decimal("1.00000000"),
+            submitted_price=Decimal("100.00000000"),
+            submitted_notional=Decimal("100.00000000"),
+            quote=exact_boundary_quote,
+            policy=risk_policy,
+        )
+        blocked_res = risk_service.evaluate_stage1(
+            user_id=uuid4(),
+            wallet_id=uuid4(),
+            asset=mock_asset,
+            quantity=Decimal("1.00000000"),
+            submitted_price=Decimal("100.00000000"),
+            submitted_notional=Decimal("100.00000000"),
+            quote=just_stale_quote,
+            policy=risk_policy,
+        )
+
+    assert allowed_res.decision == RiskDecision.ALLOW
+    assert allowed_res.is_allowed is True
+    assert blocked_res.decision == RiskDecision.BLOCK
+    assert blocked_res.violations[0].reason_code == RiskReasonCode.STALE_MARKET_PRICE.value
+
+
 # ==============================================================================
 # 4. Stage 2: Trade Velocity / Frequency Limit Tests
 # ==============================================================================
