@@ -38,6 +38,58 @@ class RiskRepository:
             return await res
         return None
 
+    async def _get_wallet_transactions(
+        self,
+        wallet_id: UUID,
+        session: AsyncSession,
+    ) -> list[Transaction]:
+        """Fetch chronological transactions for a single wallet."""
+        statement = (
+            select(Transaction)
+            .where(Transaction.wallet_id == wallet_id)
+            .order_by(Transaction.created_at.asc(), Transaction.id.asc())
+        )
+        result = await self._safe_execute(session, statement)
+        if result is None or not hasattr(result, "scalars"):
+            return []
+        return list(result.scalars().all())
+
+    async def get_asset_average_cost_basis(
+        self,
+        wallet_id: UUID,
+        session: AsyncSession,
+    ) -> dict[UUID, Decimal]:
+        """Compute current weighted-average cost basis per open asset position in a wallet."""
+        transactions = await self._get_wallet_transactions(wallet_id, session)
+        if not transactions:
+            return {}
+
+        asset_quantities: dict[UUID, Decimal] = defaultdict(lambda: ZERO)
+        asset_costs: dict[UUID, Decimal] = defaultdict(lambda: ZERO)
+
+        with localcontext() as context:
+            context.prec = 60
+            for tx in transactions:
+                asset_id = tx.asset_id
+                qty = asset_quantities[asset_id]
+                cost = asset_costs[asset_id]
+
+                if tx.transaction_type == "BUY":
+                    asset_quantities[asset_id] = qty + tx.quantity
+                    asset_costs[asset_id] = cost + tx.total_amount
+                elif tx.transaction_type == "SELL" and qty > ZERO:
+                    avg_cost = cost / qty
+                    cost_basis = avg_cost * tx.quantity
+                    new_qty = qty - tx.quantity
+                    asset_quantities[asset_id] = new_qty
+                    asset_costs[asset_id] = ZERO if new_qty <= ZERO else max(ZERO, cost - cost_basis)
+
+            return {
+                asset_id: (asset_costs[asset_id] / qty)
+                for asset_id, qty in asset_quantities.items()
+                if qty > ZERO
+            }
+
     async def get_policy_for_user(
         self,
         user_id: UUID | None,

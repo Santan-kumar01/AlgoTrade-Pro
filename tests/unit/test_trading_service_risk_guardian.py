@@ -581,3 +581,98 @@ async def test_invalid_market_quote_price_blocks_cleanly_in_trading_service(
     assert exc_info.value.error_code == RiskReasonCode.STALE_MARKET_PRICE.value
     setup["session"].begin.assert_not_called()
     setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_asset_exposure_blocks_cumulative_buy_and_allows_exposure_reducing_sell(
+    risk_trading_setup,
+):
+    setup = risk_trading_setup
+    # Wallet = 10,000, max_asset_exposure_pct = 30%, market = 1,000
+    setup["policy"].max_asset_exposure_pct = Decimal("30.00")
+    setup["pricing_service"].get_price = AsyncMock(
+        return_value=PriceResponse(
+            symbol="BTC",
+            price=Decimal("1000.00000000"),
+            currency="USD",
+            timestamp=datetime.now(timezone.utc),
+            source="simulated",
+        )
+    )
+
+    # User already holds 2 BTC ($2,000) + $8,000 cash = $10,000 portfolio (20% exposure)
+    setup["wallet"].balance = Decimal("8000.00000000")
+    setup["trading_repo"].get_all_net_holdings = AsyncMock(
+        return_value={setup["asset_id"]: Decimal("2.00000000")}
+    )
+
+    # Trying to BUY 2 more BTC ($2,000) -> 40% exposure > 30% -> BLOCK with rollback & audit
+    with pytest.raises(AssetExposureExceededError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("2.00000000"),
+            price=Decimal("1000.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.ASSET_EXPOSURE_EXCEEDED.value
+    setup["session"].rollback.assert_awaited_once()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+    # SELL 1 BTC to reduce concentrated exposure succeeds even if asset was heavily concentrated
+    setup["trading_repo"].get_all_net_holdings = AsyncMock(
+        return_value={setup["asset_id"]: Decimal("9.00000000")}
+    )
+    setup["trading_repo"].get_net_holdings = AsyncMock(return_value=Decimal("9.00000000"))
+    tx = await setup["service"].execute_sell(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=Decimal("1.00000000"),
+        price=Decimal("1000.00000000"),
+        session=setup["session"],
+    )
+    assert tx.transaction_type == "SELL"
+    assert tx.total_amount == Decimal("1000.00000000")
+
+
+@pytest.mark.asyncio
+async def test_asset_exposure_isolates_multiple_users_and_wallets(risk_trading_setup):
+    setup = risk_trading_setup
+    other_user_id = uuid4()
+    other_wallet = MagicMock(spec=Wallet)
+    other_wallet.id = uuid4()
+    other_wallet.user_id = other_user_id
+    other_wallet.balance = Decimal("10000.00000000")
+    other_wallet.currency = "USD"
+
+    setup["policy"].max_asset_exposure_pct = Decimal("30.00")
+    setup["pricing_service"].get_price = AsyncMock(
+        return_value=PriceResponse(
+            symbol="BTC",
+            price=Decimal("1000.00000000"),
+            currency="USD",
+            timestamp=datetime.now(timezone.utc),
+            source="simulated",
+        )
+    )
+
+    async def holdings_by_wallet(wallet_id, _session):
+        if wallet_id == setup["wallet"].id:
+            return {setup["asset_id"]: Decimal("5.00000000")}
+        return {}
+
+    setup["trading_repo"].get_all_net_holdings = AsyncMock(side_effect=holdings_by_wallet)
+    setup["wallet_repo"].get_wallet_by_user_id = AsyncMock(return_value=other_wallet)
+    setup["wallet_repo"].get_wallet_for_user_update = AsyncMock(return_value=other_wallet)
+
+    # Other user buys $2,000 (20% of their $10,000 portfolio) -> unaffected by wallet 1's 5 BTC
+    tx = await setup["service"].execute_buy(
+        user_id=other_user_id,
+        asset_id=setup["asset_id"],
+        quantity=Decimal("2.00000000"),
+        price=Decimal("1000.00000000"),
+        session=setup["session"],
+    )
+    assert tx.wallet_id == other_wallet.id
+    assert tx.total_amount == Decimal("2000.00000000")

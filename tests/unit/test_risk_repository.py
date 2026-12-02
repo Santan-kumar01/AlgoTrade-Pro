@@ -307,3 +307,78 @@ async def test_get_consecutive_losing_lifecycles(risk_repo):
     # The first one (Asset 1 Lifecycle 1) was winning, so streak stops at 2.
     assert consecutive_losses == 2
     assert latest_close == t7.created_at
+
+
+@pytest.mark.asyncio
+async def test_get_asset_average_cost_basis_weighted_avg_and_closed_positions(risk_repo):
+    wallet_id = uuid4()
+    open_asset = uuid4()
+    closed_asset = uuid4()
+    now = datetime.now(timezone.utc)
+
+    # open_asset: BUY 2 @ 100 (=200), BUY 2 @ 200 (=400) -> avg 150
+    # partial SELL 1 @ 250 -> remaining 3 units @ cost basis 450 (avg still 150)
+    t1 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=open_asset,
+        transaction_type="BUY",
+        quantity=Decimal("2"),
+        price=Decimal("100"),
+        total_amount=Decimal("200"),
+        created_at=now - timedelta(hours=4),
+    )
+    t2 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=open_asset,
+        transaction_type="BUY",
+        quantity=Decimal("2"),
+        price=Decimal("200"),
+        total_amount=Decimal("400"),
+        created_at=now - timedelta(hours=3),
+    )
+    t3 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=open_asset,
+        transaction_type="SELL",
+        quantity=Decimal("1"),
+        price=Decimal("250"),
+        total_amount=Decimal("250"),
+        created_at=now - timedelta(hours=2),
+    )
+    # closed_asset: BUY 5 @ 50, SELL 5 @ 60 -> 0 holdings (must not appear)
+    t4 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=closed_asset,
+        transaction_type="BUY",
+        quantity=Decimal("5"),
+        price=Decimal("50"),
+        total_amount=Decimal("250"),
+        created_at=now - timedelta(hours=2),
+    )
+    t5 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=closed_asset,
+        transaction_type="SELL",
+        quantity=Decimal("5"),
+        price=Decimal("60"),
+        total_amount=Decimal("300"),
+        created_at=now - timedelta(hours=1),
+    )
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = [t1, t2, t3, t4, t5]
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    cost_map = await risk_repo.get_asset_average_cost_basis(wallet_id, session)
+    assert open_asset in cost_map
+    assert cost_map[open_asset] == Decimal("150")
+    assert closed_asset not in cost_map

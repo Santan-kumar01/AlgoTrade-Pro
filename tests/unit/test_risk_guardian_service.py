@@ -1236,6 +1236,325 @@ async def test_stage2_asset_exposure_allows_when_within_limit(
     assert result.is_allowed is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "order_notional,expected_decision,expected_allowed,expected_code",
+    [
+        # 25.00% (< 25.50% WARN threshold) -> ALLOW
+        (Decimal("2500.00000000"), RiskDecision.ALLOW, True, None),
+        # 25.49% (just below 85% of 30% = 25.50%) -> ALLOW
+        (Decimal("2549.00000000"), RiskDecision.ALLOW, True, None),
+        # 25.50% (exact 85% WARN threshold) -> WARN
+        (
+            Decimal("2550.00000000"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.ASSET_EXPOSURE_APPROACHING_LIMIT.value,
+        ),
+        # 29.99% (just below 30.00% limit) -> WARN
+        (
+            Decimal("2999.00000000"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.ASSET_EXPOSURE_APPROACHING_LIMIT.value,
+        ),
+        # 30.00% (exact limit) -> WARN (allowed since <= 30.00%)
+        (
+            Decimal("3000.00000000"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.ASSET_EXPOSURE_APPROACHING_LIMIT.value,
+        ),
+        # 30.00000001% (just above limit) -> BLOCK
+        (
+            Decimal("3000.00000001"),
+            RiskDecision.BLOCK,
+            False,
+            RiskReasonCode.ASSET_EXPOSURE_EXCEEDED.value,
+        ),
+    ],
+)
+async def test_stage2_asset_exposure_exact_and_warn_boundaries(
+    risk_service,
+    mock_wallet,
+    mock_asset,
+    risk_policy,
+    order_notional,
+    expected_decision,
+    expected_allowed,
+    expected_code,
+):
+    session = MagicMock()
+    quote = PriceResponse(
+        symbol="BTC",
+        price=order_notional,
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_service.risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=Decimal("0"))
+    risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(return_value=(0, None))
+
+    # Total cash stays $10,000 before trade -> post_cash + post_target_val = $10,000
+    mock_wallet.balance = Decimal("10000.00000000")
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(return_value={})
+
+    result = await risk_service.evaluate_stage2(
+        user_id=mock_wallet.user_id,
+        wallet=mock_wallet,
+        asset=mock_asset,
+        order_type="BUY",
+        quantity=Decimal("1.00000000"),
+        execution_price=order_notional,
+        execution_notional=order_notional,
+        submitted_price=order_notional,
+        submitted_notional=order_notional,
+        market_quote=quote,
+        policy=risk_policy,
+        session=session,
+    )
+
+    assert result.decision == expected_decision
+    assert result.is_allowed is expected_allowed
+    if expected_code is None:
+        assert result.violations == []
+        assert result.warnings == []
+    elif expected_allowed:
+        assert any(w.reason_code == expected_code for w in result.warnings)
+    else:
+        assert any(v.reason_code == expected_code for v in result.violations)
+
+
+@pytest.mark.asyncio
+async def test_stage2_asset_exposure_existing_holdings_plus_multiple_priced_assets(
+    risk_service,
+    mock_wallet,
+    mock_asset,
+    risk_policy,
+):
+    session = MagicMock()
+    eth_asset = MagicMock(spec=Asset)
+    eth_asset.id = uuid4()
+    eth_asset.symbol = "ETH"  # DEFAULT_REFERENCE_PRICES["ETH"] = 3500
+
+    # Target BTC quote price = 1,000. Current wallet cash = 5,000.
+    # Existing holdings: 1 BTC (valued at 1,000), 1 ETH (valued at 3,500).
+    # Order: BUY 2 BTC @ 1,000 = 2,000.
+    # Post-trade:
+    #   post_cash = 5,000 - 2,000 = 3,000
+    #   post_target_val = (1 + 2) * 1,000 = 3,000
+    #   other_assets_val = 1 * 3,500 = 3,500
+    #   total_portfolio_post = 3,000 + 3,000 + 3,500 = 9,500
+    #   exposure_pct = (3,000 / 9,500) * 100 = 31.5789...% > 30% -> BLOCK
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("1000.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+    mock_wallet.balance = Decimal("5000.00000000")
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_service.risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=Decimal("0"))
+    risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(return_value=(0, None))
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(
+        return_value={
+            mock_asset.id: Decimal("1.00000000"),
+            eth_asset.id: Decimal("1.00000000"),
+        }
+    )
+    risk_service.trading_repo.get_asset_by_id = AsyncMock(return_value=eth_asset)
+
+    result = await risk_service.evaluate_stage2(
+        user_id=mock_wallet.user_id,
+        wallet=mock_wallet,
+        asset=mock_asset,
+        order_type="BUY",
+        quantity=Decimal("2.00000000"),
+        execution_price=Decimal("1000.00000000"),
+        execution_notional=Decimal("2000.00000000"),
+        submitted_price=Decimal("1000.00000000"),
+        submitted_notional=Decimal("2000.00000000"),
+        market_quote=quote,
+        policy=risk_policy,
+        session=session,
+    )
+
+    assert result.decision == RiskDecision.BLOCK
+    assert any(v.reason_code == RiskReasonCode.ASSET_EXPOSURE_EXCEEDED.value for v in result.violations)
+    assert Decimal(result.metadata["post_trade_total_portfolio"]) == Decimal("9500.00000000")
+
+
+@pytest.mark.asyncio
+async def test_stage2_asset_exposure_unpriced_asset_uses_historical_weighted_avg_cost_basis(
+    risk_service,
+    mock_wallet,
+    mock_asset,
+    risk_policy,
+):
+    session = MagicMock()
+    unpriced_asset = MagicMock(spec=Asset)
+    unpriced_asset.id = uuid4()
+    unpriced_asset.symbol = "CUSTOM_UNPRICED"
+
+    # Cash = 6,000. Order: BUY 0.05 BTC @ 65,000 = 3,250.
+    # Holding 10 units of CUSTOM_UNPRICED with weighted-average cost basis of 400 = 4,000!
+    # Post-trade with historical cost basis:
+    #   post_cash = 6,000 - 3,250 = 2,750
+    #   post_target_val = 3,250
+    #   other_assets_val = 10 * 400 = 4,000
+    #   total_portfolio_post = 2,750 + 3,250 + 4,000 = 10,000
+    #   exposure_pct = 3,250 / 10,000 = 32.50% > 30% -> MUST BLOCK!
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("65000.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+    mock_wallet.balance = Decimal("6000.00000000")
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_service.risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=Decimal("0"))
+    risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(return_value=(0, None))
+    risk_service.risk_repo.get_asset_average_cost_basis = AsyncMock(
+        return_value={unpriced_asset.id: Decimal("400.00000000")}
+    )
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(
+        return_value={unpriced_asset.id: Decimal("10.00000000")}
+    )
+    risk_service.trading_repo.get_asset_by_id = AsyncMock(return_value=unpriced_asset)
+
+    result = await risk_service.evaluate_stage2(
+        user_id=mock_wallet.user_id,
+        wallet=mock_wallet,
+        asset=mock_asset,
+        order_type="BUY",
+        quantity=Decimal("0.05000000"),
+        execution_price=Decimal("65000.00000000"),
+        execution_notional=Decimal("3250.00000000"),
+        submitted_price=Decimal("65000.00000000"),
+        submitted_notional=Decimal("3250.00000000"),
+        market_quote=quote,
+        policy=risk_policy,
+        session=session,
+    )
+
+    assert result.decision == RiskDecision.BLOCK
+    assert any(v.reason_code == RiskReasonCode.ASSET_EXPOSURE_EXCEEDED.value for v in result.violations)
+    assert Decimal(result.metadata["post_trade_total_portfolio"]) == Decimal("10000.00000000")
+    assert Decimal(result.metadata["post_trade_exposure_pct"]) == Decimal("32.5")
+
+
+@pytest.mark.asyncio
+async def test_stage2_asset_exposure_zero_and_invalid_wallet_balance_handling(
+    risk_service,
+    mock_wallet,
+    mock_asset,
+    risk_policy,
+):
+    session = MagicMock()
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_service.risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=Decimal("0"))
+    risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(return_value=(0, None))
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(return_value={})
+
+    # Zero cash -> total_portfolio_post = 0 -> exposure_pct defaults to 100% -> BLOCK
+    mock_wallet.balance = Decimal("0.00000000")
+    res_zero = await risk_service.evaluate_stage2(
+        user_id=mock_wallet.user_id,
+        wallet=mock_wallet,
+        asset=mock_asset,
+        order_type="BUY",
+        quantity=Decimal("1.00000000"),
+        execution_price=Decimal("100.00000000"),
+        execution_notional=Decimal("100.00000000"),
+        submitted_price=Decimal("100.00000000"),
+        submitted_notional=Decimal("100.00000000"),
+        market_quote=quote,
+        policy=risk_policy,
+        session=session,
+    )
+    assert res_zero.decision == RiskDecision.BLOCK
+    assert any(v.reason_code == RiskReasonCode.ASSET_EXPOSURE_EXCEEDED.value for v in res_zero.violations)
+
+    # Non-finite or negative wallet balance -> InvalidTradeAmountError
+    for bad_bal in [Decimal("-1"), Decimal("NaN")]:
+        mock_wallet.balance = bad_bal
+        with pytest.raises(InvalidTradeAmountError):
+            await risk_service.evaluate_stage2(
+                user_id=mock_wallet.user_id,
+                wallet=mock_wallet,
+                asset=mock_asset,
+                order_type="BUY",
+                quantity=Decimal("1.00000000"),
+                execution_price=Decimal("100.00000000"),
+                execution_notional=Decimal("100.00000000"),
+                submitted_price=Decimal("100.00000000"),
+                submitted_notional=Decimal("100.00000000"),
+                market_quote=quote,
+                policy=risk_policy,
+                session=session,
+            )
+
+
+@pytest.mark.asyncio
+async def test_stage2_asset_exposure_sell_order_allowed_when_reducing_exposure(
+    risk_service,
+    mock_wallet,
+    mock_asset,
+    risk_policy,
+):
+    session = MagicMock()
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("5000.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    mock_wallet.balance = Decimal("1000.00000000")
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(
+        return_value={mock_asset.id: Decimal("10.00000000")}
+    )
+
+    result = await risk_service.evaluate_stage2(
+        user_id=mock_wallet.user_id,
+        wallet=mock_wallet,
+        asset=mock_asset,
+        order_type="SELL",
+        quantity=Decimal("1.00000000"),
+        execution_price=Decimal("5000.00000000"),
+        execution_notional=Decimal("5000.00000000"),
+        submitted_price=Decimal("5000.00000000"),
+        submitted_notional=Decimal("5000.00000000"),
+        market_quote=quote,
+        policy=risk_policy,
+        session=session,
+    )
+
+    assert result.decision == RiskDecision.ALLOW
+    assert result.is_allowed is True
+
+
 # ==============================================================================
 # 9. Exception Conversion Tests
 # ==============================================================================

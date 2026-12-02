@@ -508,7 +508,10 @@ class RiskGuardianService:
         # ----------------------------------------------------------------------
         # 5. Maximum Asset Exposure Check (BUY only; consistent valuation)
         # ----------------------------------------------------------------------
-        if order_type == "BUY":
+        if normalized_order_type == "BUY":
+            if not isinstance(wallet.balance, Decimal) or not wallet.balance.is_finite() or wallet.balance < ZERO:
+                raise InvalidTradeAmountError("Wallet balance must be a finite non-negative Decimal value.")
+
             all_holdings = await self.trading_repo.get_all_net_holdings(wallet.id, session)
             target_current_qty = all_holdings.get(asset.id, ZERO)
 
@@ -518,19 +521,31 @@ class RiskGuardianService:
                 post_target_val = post_target_qty * execution_price
                 post_cash = wallet.balance - execution_notional
 
-                # Sum other assets valuation using fallback to cost basis if unpriced
+                # Sum other assets valuation using reference prices or historical weighted-average cost basis
                 other_assets_val = ZERO
+                avg_cost_map: dict[UUID, Decimal] | None = None
                 for other_asset_id, other_qty in all_holdings.items():
                     if other_asset_id == asset.id or other_qty <= ZERO:
                         continue
                     other_asset = await self.trading_repo.get_asset_by_id(other_asset_id, session)
-                    if other_asset is not None:
-                        other_price = DEFAULT_REFERENCE_PRICES.get(other_asset.symbol.upper())
-                        if other_price is not None:
-                            other_assets_val += other_qty * other_price
-                        else:
-                            # Conservative fallback to execution price if unknown
-                            other_assets_val += other_qty * execution_price
+                    other_price = (
+                        DEFAULT_REFERENCE_PRICES.get(other_asset.symbol.upper())
+                        if other_asset is not None
+                        else None
+                    )
+                    if other_price is not None:
+                        other_assets_val += other_qty * other_price
+                    else:
+                        if avg_cost_map is None:
+                            cost_lookup = getattr(self.risk_repo, "get_asset_average_cost_basis", None)
+                            if callable(cost_lookup):
+                                res = cost_lookup(wallet.id, session)
+                                avg_cost_map = (await res) if hasattr(res, "__await__") else {}
+                            else:
+                                avg_cost_map = {}
+                        avg_cost = avg_cost_map.get(other_asset_id, ZERO)
+                        if avg_cost > ZERO:
+                            other_assets_val += other_qty * avg_cost
 
                 total_portfolio_post = post_cash + post_target_val + other_assets_val
 
@@ -541,6 +556,7 @@ class RiskGuardianService:
 
                 metadata["post_trade_exposure_pct"] = str(round(exposure_pct, 4))
                 metadata["post_trade_total_portfolio"] = str(round(total_portfolio_post, 8))
+                exposure_warn_threshold = eff_policy.max_asset_exposure_pct * Decimal("0.85")
 
                 if exposure_pct > eff_policy.max_asset_exposure_pct:
                     violations.append(
@@ -555,7 +571,7 @@ class RiskGuardianService:
                             actual_value=exposure_pct,
                         )
                     )
-                elif exposure_pct >= eff_policy.max_asset_exposure_pct * Decimal("0.85"):
+                elif exposure_pct >= exposure_warn_threshold:
                     warnings.append(
                         RiskViolationDetail(
                             rule_name="MaxAssetExposure",
