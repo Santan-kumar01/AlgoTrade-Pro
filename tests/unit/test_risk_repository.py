@@ -618,3 +618,241 @@ async def test_daily_net_realized_loss_utc_midnight_boundaries_and_historical_co
 
     net_loss = await risk_repo.get_daily_net_realized_loss(wallet_id, start_of_day, session)
     assert net_loss == Decimal("200")
+
+
+@pytest.mark.asyncio
+async def test_consecutive_losing_lifecycles_partial_sell_and_open_positions_excluded(
+    risk_repo,
+):
+    wallet_id = uuid4()
+    asset_a = uuid4()
+    asset_b = uuid4()
+    now = datetime.now(timezone.utc)
+
+    # Asset A: Completed losing lifecycle (1): BUY 4 @ 100 (=400), SELL 4 @ 75 (=300) -> -100
+    # Asset B: Still OPEN losing position: BUY 10 @ 100 (=1,000), partial SELL 9 @ 10 (=90) -> remaining 1 unit!
+    # Must ONLY count Asset A's 1 completed losing lifecycle; partial SELL / open position must NOT count.
+    txs = [
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="BUY",
+            quantity=Decimal("4"),
+            price=Decimal("100"),
+            total_amount=Decimal("400"),
+            created_at=now - timedelta(hours=5),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="SELL",
+            quantity=Decimal("4"),
+            price=Decimal("75"),
+            total_amount=Decimal("300"),
+            created_at=now - timedelta(hours=4),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_b,
+            transaction_type="BUY",
+            quantity=Decimal("10"),
+            price=Decimal("100"),
+            total_amount=Decimal("1000"),
+            created_at=now - timedelta(hours=3),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_b,
+            transaction_type="SELL",
+            quantity=Decimal("9"),
+            price=Decimal("10"),
+            total_amount=Decimal("90"),
+            created_at=now - timedelta(hours=1),
+        ),
+    ]
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = txs
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    count, latest_close = await risk_repo.get_consecutive_losing_lifecycles(wallet_id, session)
+    assert count == 1
+    assert latest_close == txs[1].created_at
+
+
+@pytest.mark.asyncio
+async def test_consecutive_losing_lifecycles_breakeven_with_repeating_decimals_resets_streak(
+    risk_repo,
+):
+    wallet_id = uuid4()
+    asset_a = uuid4()
+    now = datetime.now(timezone.utc)
+
+    # Prior completed losing lifecycle: BUY 1 @ 100, SELL 1 @ 80 (-20)
+    # Subsequent breakeven lifecycle with non-terminating 1/3 avg cost:
+    # BUY 1 @ 20 + BUY 2 @ 40 (= 100 total cost for 3 units; avg = 33.333...)
+    # SELL 1 @ 40, SELL 1 @ 30, SELL 1 @ 30 (= 100 total proceeds -> EXACT breakeven = 0!)
+    # Streak MUST reset to 0!
+    txs = [
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="BUY",
+            quantity=Decimal("1"),
+            price=Decimal("100"),
+            total_amount=Decimal("100"),
+            created_at=now - timedelta(hours=10),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="SELL",
+            quantity=Decimal("1"),
+            price=Decimal("80"),
+            total_amount=Decimal("80"),
+            created_at=now - timedelta(hours=9),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="BUY",
+            quantity=Decimal("1"),
+            price=Decimal("20"),
+            total_amount=Decimal("20"),
+            created_at=now - timedelta(hours=5),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="BUY",
+            quantity=Decimal("2"),
+            price=Decimal("40"),
+            total_amount=Decimal("80"),
+            created_at=now - timedelta(hours=4),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="SELL",
+            quantity=Decimal("1"),
+            price=Decimal("40"),
+            total_amount=Decimal("40"),
+            created_at=now - timedelta(hours=3),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="SELL",
+            quantity=Decimal("1"),
+            price=Decimal("30"),
+            total_amount=Decimal("30"),
+            created_at=now - timedelta(hours=2),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="SELL",
+            quantity=Decimal("1"),
+            price=Decimal("30"),
+            total_amount=Decimal("30"),
+            created_at=now - timedelta(hours=1),
+        ),
+    ]
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = txs
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    count, latest_close = await risk_repo.get_consecutive_losing_lifecycles(wallet_id, session)
+    assert count == 0
+    assert latest_close is None
+
+
+@pytest.mark.asyncio
+async def test_consecutive_losing_lifecycles_shared_timestamps_deterministic_tie_break(
+    risk_repo,
+):
+    wallet_id = uuid4()
+    asset_loss = uuid4()
+    asset_win = uuid4()
+    shared_close_ts = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+
+    # Asset Loss opens and closes BEFORE Asset Win, even though both close at exact same timestamp!
+    # Because Asset Win closed LAST in chronological sequence, streak resets to 0.
+    txs = [
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_loss,
+            transaction_type="BUY",
+            quantity=Decimal("1"),
+            price=Decimal("100"),
+            total_amount=Decimal("100"),
+            created_at=shared_close_ts - timedelta(minutes=10),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_win,
+            transaction_type="BUY",
+            quantity=Decimal("1"),
+            price=Decimal("100"),
+            total_amount=Decimal("100"),
+            created_at=shared_close_ts - timedelta(minutes=5),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_loss,
+            transaction_type="SELL",
+            quantity=Decimal("1"),
+            price=Decimal("50"),
+            total_amount=Decimal("50"),
+            created_at=shared_close_ts,
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_win,
+            transaction_type="SELL",
+            quantity=Decimal("1"),
+            price=Decimal("150"),
+            total_amount=Decimal("150"),
+            created_at=shared_close_ts,
+        ),
+    ]
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = txs
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    count, latest_close = await risk_repo.get_consecutive_losing_lifecycles(wallet_id, session)
+    assert count == 0
+    assert latest_close is None
+
+    # Reverse close order at same timestamp: Win closes first, then Loss closes last -> streak = 1!
+    txs_loss_last = [txs[0], txs[1], txs[3], txs[2]]
+    mock_scalars.all.return_value = txs_loss_last
+    count2, latest_close2 = await risk_repo.get_consecutive_losing_lifecycles(wallet_id, session)
+    assert count2 == 1
+    assert latest_close2 == shared_close_ts

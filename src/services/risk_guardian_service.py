@@ -478,7 +478,7 @@ class RiskGuardianService:
         # ----------------------------------------------------------------------
         # 4. Consecutive Loss Cooldown Check (BUY only; completed lifecycles)
         # ----------------------------------------------------------------------
-        if order_type == "BUY":
+        if normalized_order_type == "BUY":
             consecutive_losses, latest_close = await self.risk_repo.get_consecutive_losing_lifecycles(
                 wallet_id=wallet.id,
                 session=session,
@@ -490,6 +490,8 @@ class RiskGuardianService:
             ):
                 if latest_close.tzinfo is None:
                     latest_close = latest_close.replace(tzinfo=timezone.utc)
+                else:
+                    latest_close = latest_close.astimezone(timezone.utc)
                 elapsed_seconds = (now_utc - latest_close).total_seconds()
                 metadata["cooldown_elapsed_seconds"] = elapsed_seconds
 

@@ -1152,6 +1152,114 @@ async def test_stage2_consecutive_loss_cooldown_allows_after_cooldown_expires(
     assert result.is_allowed is True
 
 
+@pytest.mark.asyncio
+async def test_stage2_consecutive_loss_cooldown_exact_threshold_and_expiry_boundaries(
+    risk_service, mock_wallet, mock_asset, risk_policy
+):
+    session = MagicMock()
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_service.risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=Decimal("0"))
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(return_value={})
+
+    fixed_now = datetime(2026, 12, 2, 12, 10, 0, tzinfo=timezone.utc)
+    # risk_policy: consecutive_loss_threshold = 3, cooldown_period_seconds = 300
+    with patch("src.services.risk_guardian_service.datetime") as mock_dt:
+        mock_dt.now.return_value = fixed_now
+
+        # 2 consecutive losses (< threshold 3) even 1 second ago -> ALLOW
+        risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(
+            return_value=(2, fixed_now - timedelta(seconds=1))
+        )
+        res_below_threshold = await risk_service.evaluate_stage2(
+            user_id=mock_wallet.user_id,
+            wallet=mock_wallet,
+            asset=mock_asset,
+            order_type="BUY",
+            quantity=Decimal("1.00000000"),
+            execution_price=Decimal("100.00000000"),
+            execution_notional=Decimal("100.00000000"),
+            submitted_price=Decimal("100.00000000"),
+            submitted_notional=Decimal("100.00000000"),
+            market_quote=quote,
+            policy=risk_policy,
+            session=session,
+        )
+        assert res_below_threshold.is_allowed is True
+
+        # 3 consecutive losses closed 299.999s ago (< 300s) -> BLOCK
+        risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(
+            return_value=(3, fixed_now - timedelta(seconds=299, milliseconds=999))
+        )
+        res_active = await risk_service.evaluate_stage2(
+            user_id=mock_wallet.user_id,
+            wallet=mock_wallet,
+            asset=mock_asset,
+            order_type="BUY",
+            quantity=Decimal("1.00000000"),
+            execution_price=Decimal("100.00000000"),
+            execution_notional=Decimal("100.00000000"),
+            submitted_price=Decimal("100.00000000"),
+            submitted_notional=Decimal("100.00000000"),
+            market_quote=quote,
+            policy=risk_policy,
+            session=session,
+        )
+        assert res_active.decision == RiskDecision.BLOCK
+        assert any(
+            v.reason_code == RiskReasonCode.CONSECUTIVE_LOSS_COOLDOWN_ACTIVE.value
+            for v in res_active.violations
+        )
+
+        # 3 consecutive losses closed exactly 300s ago -> Cooldown expired -> ALLOW
+        risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(
+            return_value=(3, fixed_now - timedelta(seconds=300))
+        )
+        res_expired = await risk_service.evaluate_stage2(
+            user_id=mock_wallet.user_id,
+            wallet=mock_wallet,
+            asset=mock_asset,
+            order_type="BUY",
+            quantity=Decimal("1.00000000"),
+            execution_price=Decimal("100.00000000"),
+            execution_notional=Decimal("100.00000000"),
+            submitted_price=Decimal("100.00000000"),
+            submitted_notional=Decimal("100.00000000"),
+            market_quote=quote,
+            policy=risk_policy,
+            session=session,
+        )
+        assert res_expired.is_allowed is True
+
+        # Naive latest_close timestamp normalized safely, SELL exempt during active cooldown
+        risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(
+            return_value=(4, datetime(2026, 12, 2, 12, 9, 0))  # 60s ago, naive
+        )
+        res_sell = await risk_service.evaluate_stage2(
+            user_id=mock_wallet.user_id,
+            wallet=mock_wallet,
+            asset=mock_asset,
+            order_type="SELL",
+            quantity=Decimal("1.00000000"),
+            execution_price=Decimal("100.00000000"),
+            execution_notional=Decimal("100.00000000"),
+            submitted_price=Decimal("100.00000000"),
+            submitted_notional=Decimal("100.00000000"),
+            market_quote=quote,
+            policy=risk_policy,
+            session=session,
+        )
+        assert res_sell.is_allowed is True
+
+
 # ==============================================================================
 # 7. Stage 2: Duplicate Order Protection (Idempotency Key & Collision Window)
 # ==============================================================================

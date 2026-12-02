@@ -20,6 +20,7 @@ class CompletedPositionLifecycle:
     asset_id: UUID
     closed_at: datetime
     net_realized_pnl: Decimal
+    close_sequence: int = 0
 
 
 class RiskRepository:
@@ -273,24 +274,14 @@ class RiskRepository:
         A lifecycle is completed only when net holdings return to zero.
         Returns (consecutive_loss_count, latest_loss_closed_at).
         """
-        statement = (
-            select(Transaction)
-            .where(Transaction.wallet_id == wallet_id)
-            .order_by(Transaction.created_at.asc(), Transaction.id.asc())
-        )
-        result = await self._safe_execute(session, statement)
-        if result is None or not hasattr(result, "scalars"):
-            return 0, None
-
-        transactions = list(result.scalars().all())
-
+        transactions = await self._get_wallet_transactions(wallet_id, session)
         if not transactions:
             return 0, None
 
-        # Group transactions by asset
-        txs_by_asset: dict[UUID, list[Transaction]] = defaultdict(list)
-        for tx in transactions:
-            txs_by_asset[tx.asset_id].append(tx)
+        # Group transactions by asset while preserving chronological sequence index
+        txs_by_asset: dict[UUID, list[tuple[int, Transaction]]] = defaultdict(list)
+        for seq_idx, tx in enumerate(transactions):
+            txs_by_asset[tx.asset_id].append((seq_idx, tx))
 
         completed_lifecycles: list[CompletedPositionLifecycle] = []
 
@@ -298,40 +289,40 @@ class RiskRepository:
             context.prec = 60
             for asset_id, asset_txs in txs_by_asset.items():
                 holdings = ZERO
-                total_cost = ZERO
-                lifecycle_pnl = ZERO
+                lifecycle_buy_cost = ZERO
+                lifecycle_sell_proceeds = ZERO
 
-                for tx in asset_txs:
+                for seq_idx, tx in asset_txs:
                     if tx.transaction_type == "BUY":
                         holdings += tx.quantity
-                        total_cost += tx.total_amount
+                        lifecycle_buy_cost += tx.total_amount
                     elif tx.transaction_type == "SELL":
                         if holdings > ZERO:
-                            avg_cost = total_cost / holdings
-                            cost_basis = avg_cost * tx.quantity
-                            pnl = tx.total_amount - cost_basis
-
-                            lifecycle_pnl += pnl
                             holdings -= tx.quantity
-                            total_cost = max(ZERO, total_cost - cost_basis)
+                            lifecycle_sell_proceeds += tx.total_amount
 
                             if holdings == ZERO:
-                                # Completed lifecycle!
+                                # Completed lifecycle: exact net realized P&L avoids repeating-decimal residue
+                                net_pnl = lifecycle_sell_proceeds - lifecycle_buy_cost
                                 completed_lifecycles.append(
                                     CompletedPositionLifecycle(
                                         asset_id=asset_id,
-                                        closed_at=tx.created_at,
-                                        net_realized_pnl=lifecycle_pnl,
+                                        closed_at=self._ensure_utc(tx.created_at),
+                                        net_realized_pnl=net_pnl,
+                                        close_sequence=seq_idx,
                                     )
                                 )
-                                lifecycle_pnl = ZERO
-                                total_cost = ZERO
+                                lifecycle_buy_cost = ZERO
+                                lifecycle_sell_proceeds = ZERO
 
         if not completed_lifecycles:
             return 0, None
 
         # Sort completed lifecycles across all assets in reverse chronological order
-        completed_lifecycles.sort(key=lambda lc: lc.closed_at, reverse=True)
+        completed_lifecycles.sort(
+            key=lambda lc: (lc.closed_at, lc.close_sequence),
+            reverse=True,
+        )
 
         consecutive_losses = 0
         latest_loss_closed_at: datetime | None = None

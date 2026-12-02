@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
@@ -7,6 +7,7 @@ import pytest
 
 from src.core.exceptions import (
     AssetExposureExceededError,
+    ConsecutiveLossCooldownActiveError,
     DailyLossLimitExceededError,
     InvalidTradeAmountError,
     OrderNotionalExceededError,
@@ -709,3 +710,53 @@ async def test_daily_loss_limit_blocks_buy_with_rollback_while_allowing_sell(ris
     )
     assert tx.transaction_type == "SELL"
     assert tx.total_amount == Decimal("10000.00000000")
+
+
+@pytest.mark.asyncio
+async def test_consecutive_loss_cooldown_blocks_buy_allows_sell_and_resumes_after_expiry(
+    risk_trading_setup,
+):
+    setup = risk_trading_setup
+    # Policy: threshold=3, cooldown=300s
+    latest_close = datetime.now(timezone.utc) - timedelta(seconds=60)
+    setup["risk_repo"].get_consecutive_losing_lifecycles = AsyncMock(
+        return_value=(3, latest_close)
+    )
+
+    with pytest.raises(ConsecutiveLossCooldownActiveError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("1.00000000"),
+            price=Decimal("10000.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.CONSECUTIVE_LOSS_COOLDOWN_ACTIVE.value
+    setup["session"].rollback.assert_awaited_once()
+    setup["wallet_repo"].update_balance.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+    # SELL remains allowed while cooldown is active
+    sell_tx = await setup["service"].execute_sell(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=Decimal("1.00000000"),
+        price=Decimal("10000.00000000"),
+        session=setup["session"],
+    )
+    assert sell_tx.transaction_type == "SELL"
+
+    # Once cooldown expires (closed > 300s ago), BUY succeeds cleanly
+    setup["risk_repo"].get_consecutive_losing_lifecycles = AsyncMock(
+        return_value=(3, datetime.now(timezone.utc) - timedelta(seconds=301))
+    )
+    buy_tx = await setup["service"].execute_buy(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=Decimal("1.00000000"),
+        price=Decimal("10000.00000000"),
+        session=setup["session"],
+    )
+    assert buy_tx.transaction_type == "BUY"
+    assert buy_tx.total_amount == Decimal("10000.00000000")
