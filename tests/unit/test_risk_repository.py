@@ -382,3 +382,239 @@ async def test_get_asset_average_cost_basis_weighted_avg_and_closed_positions(ri
     assert open_asset in cost_map
     assert cost_map[open_asset] == Decimal("150")
     assert closed_asset not in cost_map
+
+
+@pytest.mark.asyncio
+async def test_daily_net_realized_loss_no_sells_today_returns_zero(risk_repo):
+    wallet_id = uuid4()
+    asset_id = uuid4()
+    start_of_day = datetime(2026, 12, 2, 0, 0, 0, tzinfo=timezone.utc)
+
+    # Only BUY transactions today (any drop in market value is unrealized, not realized)
+    tx1 = Transaction(
+        id=uuid4(),
+        wallet_id=wallet_id,
+        asset_id=asset_id,
+        transaction_type="BUY",
+        quantity=Decimal("5.00000000"),
+        price=Decimal("200.00000000"),
+        total_amount=Decimal("1000.00000000"),
+        created_at=start_of_day + timedelta(hours=2),
+    )
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = [tx1]
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    net_loss = await risk_repo.get_daily_net_realized_loss(wallet_id, start_of_day, session)
+    assert net_loss == Decimal("0")
+
+
+@pytest.mark.asyncio
+async def test_daily_net_realized_loss_single_and_multiple_losing_sells(risk_repo):
+    wallet_id = uuid4()
+    asset_a = uuid4()
+    asset_b = uuid4()
+    start_of_day = datetime(2026, 12, 2, 0, 0, 0, tzinfo=timezone.utc)
+
+    # Asset A: BUY 10 @ 100 (=1,000), SELL 4 @ 80 (=320, cost 400 => -80)
+    # Asset B: BUY 2 @ 500 (=1,000), SELL 1 @ 350 (=350, cost 500 => -150)
+    # Total realized loss = 230
+    txs = [
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="BUY",
+            quantity=Decimal("10"),
+            price=Decimal("100"),
+            total_amount=Decimal("1000"),
+            created_at=start_of_day - timedelta(days=1),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_b,
+            transaction_type="BUY",
+            quantity=Decimal("2"),
+            price=Decimal("500"),
+            total_amount=Decimal("1000"),
+            created_at=start_of_day - timedelta(hours=2),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="SELL",
+            quantity=Decimal("4"),
+            price=Decimal("80"),
+            total_amount=Decimal("320"),
+            created_at=start_of_day + timedelta(hours=1),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_b,
+            transaction_type="SELL",
+            quantity=Decimal("1"),
+            price=Decimal("350"),
+            total_amount=Decimal("350"),
+            created_at=start_of_day + timedelta(hours=3),
+        ),
+    ]
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = txs
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    net_loss = await risk_repo.get_daily_net_realized_loss(wallet_id, start_of_day, session)
+    assert net_loss == Decimal("230")
+
+
+@pytest.mark.asyncio
+async def test_daily_net_realized_loss_profit_exceeding_losses_returns_zero(risk_repo):
+    wallet_id = uuid4()
+    asset_a = uuid4()
+    asset_b = uuid4()
+    start_of_day = datetime(2026, 12, 2, 0, 0, 0, tzinfo=timezone.utc)
+
+    # Loss on Asset A: BUY 2 @ 100, SELL 2 @ 50 => -100
+    # Profit on Asset B: BUY 2 @ 100, SELL 2 @ 250 => +300
+    # Net realized PnL today = +200 => net realized loss = 0
+    txs = [
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="BUY",
+            quantity=Decimal("2"),
+            price=Decimal("100"),
+            total_amount=Decimal("200"),
+            created_at=start_of_day + timedelta(minutes=10),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_a,
+            transaction_type="SELL",
+            quantity=Decimal("2"),
+            price=Decimal("50"),
+            total_amount=Decimal("100"),
+            created_at=start_of_day + timedelta(minutes=20),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_b,
+            transaction_type="BUY",
+            quantity=Decimal("2"),
+            price=Decimal("100"),
+            total_amount=Decimal("200"),
+            created_at=start_of_day + timedelta(minutes=30),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_b,
+            transaction_type="SELL",
+            quantity=Decimal("2"),
+            price=Decimal("250"),
+            total_amount=Decimal("500"),
+            created_at=start_of_day + timedelta(minutes=40),
+        ),
+    ]
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = txs
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    net_loss = await risk_repo.get_daily_net_realized_loss(wallet_id, start_of_day, session)
+    assert net_loss == Decimal("0")
+
+
+@pytest.mark.asyncio
+async def test_daily_net_realized_loss_utc_midnight_boundaries_and_historical_cost_basis(
+    risk_repo,
+):
+    wallet_id = uuid4()
+    asset_id = uuid4()
+    start_of_day = datetime(2026, 12, 2, 0, 0, 0, tzinfo=timezone.utc)
+
+    # Historical BUY (2 days ago): 4 @ 100 (=400)
+    # Yesterday SELL 2 @ 10 (=20, cost 200 => -180 loss YESTERDAY, must NOT count today!)
+    # Remaining: 2 @ cost 200 (avg 100)
+    # Trade just before midnight (23:59:59.999999): BUY 2 @ 200 (=400) -> avg cost becomes (200+400)/4 = 150
+    # Trade at exact UTC midnight (00:00:00.000000): SELL 2 @ 50 (=100, cost 300 => -200 loss TODAY!)
+    # Trade next UTC midnight (next day 00:00:00): SELL 2 @ 1 (=2, cost 300 => -298 TOMORROW, must NOT count today!)
+    txs = [
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_id,
+            transaction_type="BUY",
+            quantity=Decimal("4"),
+            price=Decimal("100"),
+            total_amount=Decimal("400"),
+            created_at=start_of_day - timedelta(days=2),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_id,
+            transaction_type="SELL",
+            quantity=Decimal("2"),
+            price=Decimal("10"),
+            total_amount=Decimal("20"),
+            created_at=start_of_day - timedelta(seconds=10),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_id,
+            transaction_type="BUY",
+            quantity=Decimal("2"),
+            price=Decimal("200"),
+            total_amount=Decimal("400"),
+            # Naive timestamp to verify UTC normalization safety
+            created_at=datetime(2026, 12, 1, 23, 59, 59, 999999),
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_id,
+            transaction_type="SELL",
+            quantity=Decimal("2"),
+            price=Decimal("50"),
+            total_amount=Decimal("100"),
+            created_at=start_of_day,
+        ),
+        Transaction(
+            id=uuid4(),
+            wallet_id=wallet_id,
+            asset_id=asset_id,
+            transaction_type="SELL",
+            quantity=Decimal("2"),
+            price=Decimal("1"),
+            total_amount=Decimal("2"),
+            created_at=start_of_day + timedelta(days=1),
+        ),
+    ]
+
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = txs
+    mock_result = MagicMock()
+    mock_result.scalars.return_value = mock_scalars
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=mock_result)
+
+    net_loss = await risk_repo.get_daily_net_realized_loss(wallet_id, start_of_day, session)
+    assert net_loss == Decimal("200")

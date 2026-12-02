@@ -38,6 +38,13 @@ class RiskRepository:
             return await res
         return None
 
+    @staticmethod
+    def _ensure_utc(dt: datetime) -> datetime:
+        """Normalize naive datetimes to UTC and convert aware datetimes to UTC."""
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
     async def _get_wallet_transactions(
         self,
         wallet_id: UUID,
@@ -208,24 +215,17 @@ class RiskRepository:
     ) -> Decimal:
         """Calculate cumulative net realized losses for today using weighted average cost basis.
 
+        Uses strict UTC calendar-day boundaries [start_of_day_utc, start_of_day_utc + 1 day).
         Returns a positive Decimal representing net losses, or Decimal('0') if net P&L is profitable.
         """
-        # Retrieve all historical transactions to build exact weighted average costs
-        statement = (
-            select(Transaction)
-            .where(Transaction.wallet_id == wallet_id)
-            .order_by(Transaction.created_at.asc(), Transaction.id.asc())
-        )
-        result = await self._safe_execute(session, statement)
-        if result is None or not hasattr(result, "scalars"):
-            return ZERO
-
-        transactions = list(result.scalars().all())
-
+        transactions = await self._get_wallet_transactions(wallet_id, session)
         if not transactions:
             return ZERO
 
-        # Track per-asset quantity and total cost
+        start_utc = self._ensure_utc(start_of_day_utc)
+        end_utc = start_utc + timedelta(days=1)
+
+        # Track per-asset quantity and total cost across historical ledger up to end_utc
         asset_quantities: dict[UUID, Decimal] = defaultdict(lambda: ZERO)
         asset_costs: dict[UUID, Decimal] = defaultdict(lambda: ZERO)
         today_net_realized_pnl = ZERO
@@ -233,6 +233,10 @@ class RiskRepository:
         with localcontext() as context:
             context.prec = 60
             for tx in transactions:
+                tx_ts = self._ensure_utc(tx.created_at)
+                if tx_ts >= end_utc:
+                    break
+
                 asset_id = tx.asset_id
                 qty = asset_quantities[asset_id]
                 cost = asset_costs[asset_id]
@@ -246,11 +250,12 @@ class RiskRepository:
                         cost_basis = avg_cost * tx.quantity
                         trade_realized_pnl = tx.total_amount - cost_basis
 
-                        asset_quantities[asset_id] = qty - tx.quantity
-                        asset_costs[asset_id] = max(ZERO, cost - cost_basis)
+                        new_qty = qty - tx.quantity
+                        asset_quantities[asset_id] = new_qty
+                        asset_costs[asset_id] = ZERO if new_qty <= ZERO else max(ZERO, cost - cost_basis)
 
-                        # Accumulate if executed during today's UTC calendar day
-                        if tx.created_at >= start_of_day_utc:
+                        # Accumulate if executed during target UTC calendar day
+                        if start_utc <= tx_ts < end_utc:
                             today_net_realized_pnl += trade_realized_pnl
 
         # Net realized loss: positive number if net P&L is negative

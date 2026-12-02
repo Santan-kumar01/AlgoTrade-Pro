@@ -676,3 +676,36 @@ async def test_asset_exposure_isolates_multiple_users_and_wallets(risk_trading_s
     )
     assert tx.wallet_id == other_wallet.id
     assert tx.total_amount == Decimal("2000.00000000")
+
+
+@pytest.mark.asyncio
+async def test_daily_loss_limit_blocks_buy_with_rollback_while_allowing_sell(risk_trading_setup):
+    setup = risk_trading_setup
+    # Policy daily_loss_limit = 5,000; realized loss = 5,000
+    setup["risk_repo"].get_daily_net_realized_loss = AsyncMock(return_value=Decimal("5000.00000000"))
+
+    with pytest.raises(DailyLossLimitExceededError) as exc_info:
+        await setup["service"].execute_buy(
+            user_id=setup["user_id"],
+            asset_id=setup["asset_id"],
+            quantity=Decimal("1.00000000"),
+            price=Decimal("10000.00000000"),
+            session=setup["session"],
+        )
+
+    assert exc_info.value.error_code == RiskReasonCode.DAILY_LOSS_LIMIT_EXCEEDED.value
+    setup["session"].rollback.assert_awaited_once()
+    setup["wallet_repo"].update_balance.assert_not_called()
+    setup["trading_repo"].create_transaction.assert_not_called()
+    setup["risk_service"].persist_blocked_audit.assert_awaited_once()
+
+    # Position-reducing SELL succeeds despite daily loss limit reached
+    tx = await setup["service"].execute_sell(
+        user_id=setup["user_id"],
+        asset_id=setup["asset_id"],
+        quantity=Decimal("1.00000000"),
+        price=Decimal("10000.00000000"),
+        session=setup["session"],
+    )
+    assert tx.transaction_type == "SELL"
+    assert tx.total_amount == Decimal("10000.00000000")

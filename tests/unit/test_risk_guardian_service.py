@@ -981,6 +981,93 @@ async def test_stage2_daily_loss_limit_allows_sell_to_reduce_risk(risk_service, 
     assert result.is_allowed is True
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "daily_loss,expected_decision,expected_allowed,expected_code",
+    [
+        # 1,599.99999999 (< 80% of 2,000 = 1,600) -> ALLOW
+        (Decimal("1599.99999999"), RiskDecision.ALLOW, True, None),
+        # 1,600.00000000 (exact 80% WARN threshold) -> WARN
+        (
+            Decimal("1600.00000000"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.DAILY_LOSS_LIMIT_APPROACHING.value,
+        ),
+        # 1,999.99999999 (just below limit) -> WARN, still allowed
+        (
+            Decimal("1999.99999999"),
+            RiskDecision.WARN,
+            True,
+            RiskReasonCode.DAILY_LOSS_LIMIT_APPROACHING.value,
+        ),
+        # 2,000.00000000 (exact limit) -> BLOCK BUY
+        (
+            Decimal("2000.00000000"),
+            RiskDecision.BLOCK,
+            False,
+            RiskReasonCode.DAILY_LOSS_LIMIT_EXCEEDED.value,
+        ),
+        # 2,000.00000001 (just above limit) -> BLOCK BUY
+        (
+            Decimal("2000.00000001"),
+            RiskDecision.BLOCK,
+            False,
+            RiskReasonCode.DAILY_LOSS_LIMIT_EXCEEDED.value,
+        ),
+    ],
+)
+async def test_stage2_daily_loss_limit_exact_and_warn_boundaries(
+    risk_service,
+    mock_wallet,
+    mock_asset,
+    risk_policy,
+    daily_loss,
+    expected_decision,
+    expected_allowed,
+    expected_code,
+):
+    session = MagicMock()
+    quote = PriceResponse(
+        symbol="BTC",
+        price=Decimal("100.00000000"),
+        currency="USD",
+        timestamp=datetime.now(timezone.utc),
+        source="simulated",
+    )
+
+    risk_service.risk_repo.get_trade_count_in_window = AsyncMock(return_value=0)
+    risk_service.risk_repo.check_duplicate_order = AsyncMock(return_value=False)
+    risk_service.risk_repo.get_daily_net_realized_loss = AsyncMock(return_value=daily_loss)
+    risk_service.risk_repo.get_consecutive_losing_lifecycles = AsyncMock(return_value=(0, None))
+    risk_service.trading_repo.get_all_net_holdings = AsyncMock(return_value={})
+
+    result = await risk_service.evaluate_stage2(
+        user_id=mock_wallet.user_id,
+        wallet=mock_wallet,
+        asset=mock_asset,
+        order_type="BUY",
+        quantity=Decimal("1.00000000"),
+        execution_price=Decimal("100.00000000"),
+        execution_notional=Decimal("100.00000000"),
+        submitted_price=Decimal("100.00000000"),
+        submitted_notional=Decimal("100.00000000"),
+        market_quote=quote,
+        policy=risk_policy,
+        session=session,
+    )
+
+    assert result.decision == expected_decision
+    assert result.is_allowed is expected_allowed
+    if expected_code is None:
+        assert result.violations == []
+        assert result.warnings == []
+    elif expected_allowed:
+        assert any(w.reason_code == expected_code for w in result.warnings)
+    else:
+        assert any(v.reason_code == expected_code for v in result.violations)
+
+
 # ==============================================================================
 # 6. Stage 2: Consecutive Loss Cooldown Tests
 # ==============================================================================

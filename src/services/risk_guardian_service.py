@@ -395,7 +395,7 @@ class RiskGuardianService:
             is_dup = await self.risk_repo.check_duplicate_order(
                 wallet_id=wallet.id,
                 asset_id=asset.id,
-                order_type=order_type,
+                order_type=normalized_order_type,
                 quantity=quantity,
                 price=execution_price,
                 window_seconds=eff_policy.duplicate_order_window_seconds,
@@ -440,13 +440,17 @@ class RiskGuardianService:
         # ----------------------------------------------------------------------
         # 3. Daily Loss Limit Check (BUY only; SELL is exempt to allow de-risking)
         # ----------------------------------------------------------------------
-        if order_type == "BUY":
+        if normalized_order_type == "BUY":
             daily_net_loss = await self.risk_repo.get_daily_net_realized_loss(
                 wallet_id=wallet.id,
                 start_of_day_utc=start_of_today_utc,
                 session=session,
             )
             metadata["daily_net_loss"] = str(daily_net_loss)
+            with localcontext() as context:
+                context.prec = 60
+                daily_loss_warn_threshold = eff_policy.daily_loss_limit * Decimal("0.80")
+
             if daily_net_loss >= eff_policy.daily_loss_limit:
                 violations.append(
                     RiskViolationDetail(
@@ -460,7 +464,7 @@ class RiskGuardianService:
                         actual_value=daily_net_loss,
                     )
                 )
-            elif daily_net_loss >= eff_policy.daily_loss_limit * Decimal("0.80"):
+            elif daily_net_loss >= daily_loss_warn_threshold:
                 warnings.append(
                     RiskViolationDetail(
                         rule_name="DailyLossLimit",
