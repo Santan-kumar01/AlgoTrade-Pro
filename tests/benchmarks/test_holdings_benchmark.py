@@ -254,8 +254,9 @@ async def test_replay_scaling_behavior():
     assert ratio < 25.0, f"Scaling ratio was {ratio:.2f}, expected near-linear behavior (< 25x)"
 
 
-def test_postgresql_status_reports_unconfigured_honestly():
+def test_postgresql_status_reports_unconfigured_honestly(monkeypatch):
     """Verify live PostgreSQL availability is reported accurately without fabricated data."""
+    monkeypatch.setattr(settings, "test_database_url", None)
     status_info = check_postgresql_benchmark_availability()
     assert status_info["available"] is False
     assert status_info["status"] == "UNAVAILABLE"

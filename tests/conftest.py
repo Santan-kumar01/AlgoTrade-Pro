@@ -3,7 +3,7 @@ from decimal import Decimal
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import delete, text
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncSession,
     async_sessionmaker,
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from src.core.config import settings
-from src.models import Asset, RiskAuditLog, RiskPolicy, Transaction, User, Wallet
+from src.models import Asset, User, Wallet
 
 
 TEST_DATABASE_NAME = "algotrade_pro_test"
@@ -68,7 +68,6 @@ async def trading_user(
 ) -> AsyncIterator[tuple[User, Wallet]]:
     """Create a unique user and wallet for a trading test."""
     user_id = uuid4()
-    wallet_id = None
 
     async with db_session_factory() as session:
         user = User(
@@ -86,40 +85,8 @@ async def trading_user(
         await session.commit()
         await session.refresh(user)
         await session.refresh(wallet)
-        wallet_id = wallet.id
 
-    try:
-        yield user, wallet
-    finally:
-        async with db_session_factory() as cleanup_session:
-            try:
-                await cleanup_session.execute(
-                    text("SET LOCAL algotrade.allow_audit_cleanup = 'on'")
-                )
-            except Exception:
-                pass
-            await cleanup_session.execute(
-                delete(RiskAuditLog).where(
-                    RiskAuditLog.wallet_id == wallet_id
-                )
-            )
-            await cleanup_session.execute(
-                delete(RiskPolicy).where(
-                    RiskPolicy.user_id == user_id
-                )
-            )
-            await cleanup_session.execute(
-                delete(Transaction).where(
-                    Transaction.wallet_id == wallet_id
-                )
-            )
-            await cleanup_session.execute(
-                delete(Wallet).where(Wallet.id == wallet_id)
-            )
-            await cleanup_session.execute(
-                delete(User).where(User.id == user_id)
-            )
-            await cleanup_session.commit()
+    yield user, wallet
 
 
 @pytest.fixture
@@ -143,27 +110,4 @@ async def trading_asset(
         await session.commit()
         await session.refresh(asset)
 
-    try:
-        yield asset
-    finally:
-        async with db_session_factory() as cleanup_session:
-            try:
-                await cleanup_session.execute(
-                    text("SET LOCAL algotrade.allow_audit_cleanup = 'on'")
-                )
-            except Exception:
-                pass
-            await cleanup_session.execute(
-                delete(RiskAuditLog).where(
-                    RiskAuditLog.asset_id == asset_id
-                )
-            )
-            await cleanup_session.execute(
-                delete(Transaction).where(
-                    Transaction.asset_id == asset_id
-                )
-            )
-            await cleanup_session.execute(
-                delete(Asset).where(Asset.id == asset_id)
-            )
-            await cleanup_session.commit()
+    yield asset

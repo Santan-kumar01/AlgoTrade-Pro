@@ -1,5 +1,6 @@
 from src.models.asset import Asset
 from src.models.base import Base, TimestampMixin
+from src.models.portfolio_risk_alert import PortfolioRiskAlert
 from src.models.portfolio_snapshot import PortfolioSnapshot
 from src.models.risk_audit import RiskAuditLog
 from src.models.risk_policy import RiskPolicy
@@ -10,6 +11,7 @@ from src.models.wallet import Wallet
 __all__ = [
     "Asset",
     "Base",
+    "PortfolioRiskAlert",
     "PortfolioSnapshot",
     "RiskAuditLog",
     "RiskPolicy",

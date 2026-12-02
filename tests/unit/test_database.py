@@ -31,6 +31,7 @@ def test_database_dependency_is_async_generator():
 def test_declarative_base_metadata():
     from src.models import (
         Asset,
+        PortfolioRiskAlert,
         PortfolioSnapshot,
         RiskAuditLog,
         RiskPolicy,
@@ -46,6 +47,7 @@ def test_declarative_base_metadata():
         "wallets",
         "transactions",
         "portfolio_snapshots",
+        "portfolio_risk_alerts",
         "risk_policies",
         "risk_audit_logs",
     }
@@ -54,6 +56,7 @@ def test_declarative_base_metadata():
     assert Wallet.__table__ in Base.metadata.tables.values()
     assert Transaction.__table__ in Base.metadata.tables.values()
     assert PortfolioSnapshot.__table__ in Base.metadata.tables.values()
+    assert PortfolioRiskAlert.__table__ in Base.metadata.tables.values()
     assert RiskPolicy.__table__ in Base.metadata.tables.values()
     assert RiskAuditLog.__table__ in Base.metadata.tables.values()
 
