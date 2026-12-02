@@ -45,8 +45,14 @@ def trading_setup():
 
     trading_repo = MagicMock()
     trading_repo.get_asset_by_id = AsyncMock(return_value=asset)
+    trading_repo.get_latest_transaction_hash = AsyncMock(
+        return_value=None
+    )
     trading_repo.get_net_holdings = AsyncMock(
         return_value=Decimal("10.00000000")
+    )
+    trading_repo.get_latest_transaction_hash = AsyncMock(
+        return_value=None
     )
     trading_repo.create_transaction = AsyncMock()
 
@@ -1744,6 +1750,9 @@ async def test_concurrent_buys_prevent_overdraft_at_service_boundary():
 
     trading_repo = MagicMock()
     trading_repo.get_asset_by_id = AsyncMock(return_value=asset)
+    trading_repo.get_latest_transaction_hash = AsyncMock(
+        return_value=None
+    )
     trading_repo.create_transaction = AsyncMock(side_effect=mock_create_tx)
 
     service = TradingService(
@@ -1841,6 +1850,9 @@ async def test_concurrent_sells_prevent_negative_holdings_at_service_boundary():
 
     trading_repo = MagicMock()
     trading_repo.get_asset_by_id = AsyncMock(return_value=asset)
+    trading_repo.get_latest_transaction_hash = AsyncMock(
+        return_value=None
+    )
     trading_repo.get_net_holdings = AsyncMock(side_effect=mock_get_holdings)
     trading_repo.create_transaction = AsyncMock(side_effect=mock_create_tx)
 
@@ -1944,6 +1956,9 @@ async def test_concurrent_buy_and_sell_preserves_balance_and_ledger_at_service_b
 
     trading_repo = MagicMock()
     trading_repo.get_asset_by_id = AsyncMock(return_value=asset)
+    trading_repo.get_latest_transaction_hash = AsyncMock(
+        return_value=None
+    )
     trading_repo.get_net_holdings = AsyncMock(side_effect=mock_get_holdings)
     trading_repo.create_transaction = AsyncMock(side_effect=mock_create_tx)
 

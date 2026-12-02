@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 from uuid import UUID
 
@@ -17,6 +17,10 @@ from src.core.exceptions import (
 from src.models import Asset, Transaction, Wallet
 from src.repositories.trading_repository import TradingRepository
 from src.repositories.wallet_repository import WalletRepository
+from src.services.ledger_integrity_service import (
+    GENESIS_HASH,
+    LedgerIntegrityService,
+)
 from src.schemas import TradeHistoryItemResponse, TradeHistoryResponse, TradeType
 
 
@@ -38,6 +42,33 @@ class TradingService:
         self.trading_repo = (
             trading_repo if trading_repo is not None else TradingRepository()
         )
+
+    async def _create_ledger_transaction(
+        self,
+        transaction: Transaction,
+        session: AsyncSession,
+    ) -> Transaction:
+        """Persist a transaction with its cryptographic chain hashes."""
+
+        previous_hash = (
+            await self.trading_repo.get_latest_transaction_hash(
+                transaction.wallet_id,
+                session,
+            )
+            or GENESIS_HASH
+        )
+
+        transaction.created_at = datetime.now(timezone.utc)
+
+        LedgerIntegrityService.prepare_transaction(
+            transaction,
+            previous_hash,
+        )
+
+        await self.trading_repo.create_transaction(transaction, session)
+        await session.flush()
+
+        return transaction
 
     @classmethod
     def _validate_amount(
@@ -236,12 +267,10 @@ class TradingService:
                 total_amount=total_cost,
             )
 
-            await self.trading_repo.create_transaction(
+            await self._create_ledger_transaction(
                 transaction,
                 session,
             )
-
-            await session.flush()
 
         return transaction
 
@@ -341,12 +370,10 @@ class TradingService:
                 total_amount=total_proceeds,
             )
 
-            await self.trading_repo.create_transaction(
+            await self._create_ledger_transaction(
                 transaction,
                 session,
             )
-
-            await session.flush()
 
         return transaction
 

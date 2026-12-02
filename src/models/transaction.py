@@ -90,3 +90,14 @@ class Transaction(Base):
         server_default=func.now(),
     )
 
+    previous_hash: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    transaction_hash: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+        unique=True,
+    )
+
