@@ -77,6 +77,7 @@ def risk_trading_setup():
 
     trading_repo = MagicMock()
     trading_repo.get_asset_by_id = AsyncMock(return_value=asset)
+    trading_repo.get_latest_transaction_hash = AsyncMock(return_value=None)
     trading_repo.get_net_holdings = AsyncMock(return_value=Decimal("5.00000000"))
     trading_repo.get_all_net_holdings = AsyncMock(return_value={asset_id: Decimal("0.00000000")})
     trading_repo.get_transaction_by_idempotency_key = AsyncMock(return_value=None)

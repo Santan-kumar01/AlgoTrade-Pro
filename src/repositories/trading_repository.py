@@ -90,6 +90,34 @@ class TradingRepository:
 
         return result.scalar_one() or Decimal("0")
 
+    async def get_latest_transaction_hash(
+        self,
+        wallet_id: UUID,
+        session: AsyncSession,
+    ) -> str | None:
+        """Find the hash-chain head using transaction hash linkage."""
+
+        statement = (
+            select(Transaction.transaction_hash)
+            .where(
+                Transaction.wallet_id == wallet_id,
+                ~Transaction.transaction_hash.in_(
+                    select(Transaction.previous_hash).where(
+                        Transaction.wallet_id == wallet_id
+                    )
+                ),
+            )
+            .limit(2)
+        )
+
+        result = await session.execute(statement)
+        heads = result.scalars().all()
+
+        if len(heads) > 1:
+            raise ValueError("Wallet ledger contains multiple chain heads.")
+
+        return heads[0] if heads else None
+
     async def create_transaction(
         self,
         transaction: Transaction,
