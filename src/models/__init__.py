@@ -2,6 +2,7 @@ from src.models.asset import Asset
 from src.models.base import Base, TimestampMixin
 from src.models.portfolio_risk_alert import PortfolioRiskAlert
 from src.models.portfolio_snapshot import PortfolioSnapshot
+from src.models.proof_checkpoint import ProofCheckpoint
 from src.models.risk_audit import RiskAuditLog
 from src.models.risk_policy import RiskPolicy
 from src.models.transaction import Transaction
@@ -13,6 +14,7 @@ __all__ = [
     "Base",
     "PortfolioRiskAlert",
     "PortfolioSnapshot",
+    "ProofCheckpoint",
     "RiskAuditLog",
     "RiskPolicy",
     "TimestampMixin",

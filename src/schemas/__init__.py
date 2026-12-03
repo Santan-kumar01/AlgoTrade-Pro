@@ -31,6 +31,13 @@ from src.schemas.risk import (
     RiskReasonCode,
     RiskViolationDetail,
 )
+from src.schemas.proof import (
+    CheckpointPayload,
+    ProofCheckpointCreate,
+    ProofCheckpointGenerateRequest,
+    ProofCheckpointResponse,
+    ProofCheckpointVerificationResponse,
+)
 from src.schemas.trading import (
     BuyOrderRequest,
     SellOrderRequest,
@@ -43,6 +50,7 @@ from src.schemas.wallet import WalletResponse
 
 __all__ = [
     "BuyOrderRequest",
+    "CheckpointPayload",
     "CurrencyAnalyticsResponse",
     "MarketPriceInput",
     "PortfolioAnalyticsRequest",
@@ -55,6 +63,10 @@ __all__ = [
     "PortfolioSummaryResponse",
     "PortfolioSnapshotResponse",
     "PriceResponse",
+    "ProofCheckpointCreate",
+    "ProofCheckpointGenerateRequest",
+    "ProofCheckpointResponse",
+    "ProofCheckpointVerificationResponse",
     "RiskAuditLogResponse",
     "RiskDecision",
     "RiskEvaluationResult",

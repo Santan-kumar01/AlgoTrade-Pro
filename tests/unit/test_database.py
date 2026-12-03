@@ -33,6 +33,7 @@ def test_declarative_base_metadata():
         Asset,
         PortfolioRiskAlert,
         PortfolioSnapshot,
+        ProofCheckpoint,
         RiskAuditLog,
         RiskPolicy,
         Transaction,
@@ -50,6 +51,7 @@ def test_declarative_base_metadata():
         "portfolio_risk_alerts",
         "risk_policies",
         "risk_audit_logs",
+        "proof_checkpoints",
     }
     assert User.__table__ in Base.metadata.tables.values()
     assert Asset.__table__ in Base.metadata.tables.values()
@@ -59,6 +61,7 @@ def test_declarative_base_metadata():
     assert PortfolioRiskAlert.__table__ in Base.metadata.tables.values()
     assert RiskPolicy.__table__ in Base.metadata.tables.values()
     assert RiskAuditLog.__table__ in Base.metadata.tables.values()
+    assert ProofCheckpoint.__table__ in Base.metadata.tables.values()
 
 
 @pytest.mark.asyncio
