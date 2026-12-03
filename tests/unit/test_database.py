@@ -1,4 +1,4 @@
-﻿import pytest
+import pytest
 
 from sqlalchemy.ext.asyncio import AsyncSession, AsyncEngine
 
@@ -33,6 +33,9 @@ def test_declarative_base_metadata():
         Asset,
         PortfolioRiskAlert,
         PortfolioSnapshot,
+        ProofCheckpoint,
+        RiskAuditLog,
+        RiskPolicy,
         Transaction,
         User,
         Wallet,
@@ -46,6 +49,9 @@ def test_declarative_base_metadata():
         "transactions",
         "portfolio_snapshots",
         "portfolio_risk_alerts",
+        "risk_policies",
+        "risk_audit_logs",
+        "proof_checkpoints",
     }
     assert User.__table__ in Base.metadata.tables.values()
     assert Asset.__table__ in Base.metadata.tables.values()
@@ -53,6 +59,9 @@ def test_declarative_base_metadata():
     assert Transaction.__table__ in Base.metadata.tables.values()
     assert PortfolioSnapshot.__table__ in Base.metadata.tables.values()
     assert PortfolioRiskAlert.__table__ in Base.metadata.tables.values()
+    assert RiskPolicy.__table__ in Base.metadata.tables.values()
+    assert RiskAuditLog.__table__ in Base.metadata.tables.values()
+    assert ProofCheckpoint.__table__ in Base.metadata.tables.values()
 
 
 @pytest.mark.asyncio

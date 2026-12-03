@@ -2,7 +2,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.api.deps import get_current_user_id
@@ -26,6 +26,7 @@ from src.schemas import (
     TradeResponse,
     TradeType,
 )
+from src.services.risk_guardian_service import RiskGuardianService
 from src.services.trading_service import TradingService
 
 router = APIRouter(prefix="/trades", tags=["Trading"])
@@ -33,7 +34,7 @@ router = APIRouter(prefix="/trades", tags=["Trading"])
 
 def get_trading_service() -> TradingService:
     """Dependency provider for TradingService."""
-    return TradingService()
+    return TradingService(risk_service=RiskGuardianService())
 
 
 @router.post(
@@ -47,8 +48,13 @@ async def buy_order(
     current_user_id: UUID = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
     trading_service: TradingService = Depends(get_trading_service),
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
 ) -> TradeResponse:
     """Execute an atomic simulated BUY order for the authenticated user."""
+
+    kwargs = {}
+    if x_idempotency_key is not None:
+        kwargs["idempotency_key"] = x_idempotency_key
 
     try:
         transaction = await trading_service.execute_buy(
@@ -57,6 +63,7 @@ async def buy_order(
             quantity=order_data.quantity,
             price=order_data.price,
             session=db,
+            **kwargs,
         )
     except (AssetNotFoundError, WalletNotFoundError) as exc:
         raise HTTPException(
@@ -89,8 +96,13 @@ async def sell_order(
     current_user_id: UUID = Depends(get_current_user_id),
     db: AsyncSession = Depends(get_db),
     trading_service: TradingService = Depends(get_trading_service),
+    x_idempotency_key: str | None = Header(default=None, alias="X-Idempotency-Key"),
 ) -> TradeResponse:
     """Execute an atomic simulated SELL order for the authenticated user."""
+
+    kwargs = {}
+    if x_idempotency_key is not None:
+        kwargs["idempotency_key"] = x_idempotency_key
 
     try:
         transaction = await trading_service.execute_sell(
@@ -99,6 +111,7 @@ async def sell_order(
             quantity=order_data.quantity,
             price=order_data.price,
             session=db,
+            **kwargs,
         )
     except (AssetNotFoundError, WalletNotFoundError) as exc:
         raise HTTPException(
