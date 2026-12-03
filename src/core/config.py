@@ -16,6 +16,10 @@ class Settings(BaseSettings):
 
     alpha_vantage_api_key: SecretStr | None = None
 
+    proof_signing_private_key: SecretStr | None = None
+    proof_signing_public_key: str | None = None
+    proof_signing_key_id: str | None = None
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

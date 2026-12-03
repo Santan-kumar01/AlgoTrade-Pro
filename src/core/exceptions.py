@@ -237,3 +237,80 @@ class PriceDeviationExceededError(RiskBlockedError):
             violations=violations or ["PRICE_DEVIATION_EXCEEDED"],
             risk_metadata=risk_metadata,
         )
+
+
+class ProofOfTradeError(TradingEngineException):
+    """Base exception for Proof-of-Trade checkpointing and verification errors."""
+
+    def __init__(
+        self,
+        message: str,
+        error_code: str = "PROOF_OF_TRADE_ERROR",
+    ) -> None:
+        super().__init__(message=message, error_code=error_code)
+
+
+class ProofSigningConfigurationError(ProofOfTradeError):
+    def __init__(
+        self,
+        message: str = "Proof-of-Trade Ed25519 signing key configuration is missing or invalid.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="PROOF_SIGNING_CONFIG_ERROR",
+        )
+
+
+class ProofSignatureVerificationError(ProofOfTradeError):
+    def __init__(
+        self,
+        message: str = "Proof-of-Trade checkpoint signature verification failed.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="PROOF_SIGNATURE_INVALID",
+        )
+
+
+class InvalidCheckpointSequenceError(ProofOfTradeError):
+    def __init__(
+        self,
+        message: str = "Checkpoint sequence number must advance strictly in sequential order.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="INVALID_CHECKPOINT_SEQUENCE",
+        )
+
+
+class DuplicateCheckpointError(ProofOfTradeError):
+    def __init__(
+        self,
+        message: str = "A checkpoint already exists for this wallet and sequence number.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="DUPLICATE_CHECKPOINT",
+        )
+
+
+class CheckpointIntegrityError(ProofOfTradeError):
+    def __init__(
+        self,
+        message: str = "Wallet ledger integrity check failed; cannot issue checkpoint.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="CHECKPOINT_INTEGRITY_ERROR",
+        )
+
+
+class EmptyCheckpointRangeError(ProofOfTradeError):
+    def __init__(
+        self,
+        message: str = "No new verified transactions are available to checkpoint.",
+    ) -> None:
+        super().__init__(
+            message=message,
+            error_code="EMPTY_CHECKPOINT_RANGE",
+        )
