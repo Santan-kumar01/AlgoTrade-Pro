@@ -1,4 +1,4 @@
-﻿from src.schemas.auth import (
+from src.schemas.auth import (
     TokenResponse,
     UserLogin,
     UserRegister,
