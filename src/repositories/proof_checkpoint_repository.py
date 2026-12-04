@@ -78,4 +78,3 @@ class ProofCheckpointRepository:
         )
         result = await session.execute(statement)
         return list(result.scalars().all())
-

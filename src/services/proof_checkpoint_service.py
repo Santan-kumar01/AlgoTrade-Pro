@@ -337,4 +337,3 @@ class ProofCheckpointService:
             return False
 
         return (last_idx - first_idx + 1) == checkpoint.transaction_count
-

@@ -400,4 +400,3 @@ async def test_verify_checkpoint_reports_tampered_payload_or_ledger() -> None:
     assert result.payload_hash_valid is False
     assert result.signature_valid is False
     assert result.reason is not None
-

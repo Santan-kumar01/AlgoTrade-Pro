@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 from datetime import datetime, timezone
 from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -91,7 +91,10 @@ async def test_stage2_blocked_audit_persists_after_rollback_without_deadlock(
     mock_pricing = MagicMock(spec=PricingService)
     mock_pricing.get_price = AsyncMock(return_value=fixed_quote)
 
-    risk_service = RiskGuardianService(pricing_service=mock_pricing)
+    risk_service = RiskGuardianService(
+        pricing_service=mock_pricing,
+        audit_session_factory=db_session_factory,
+    )
     service = TradingService(risk_service=risk_service)
 
     # First trade: 1 unit @ $100 -> succeeds
@@ -166,7 +169,10 @@ async def test_mid_flight_failure_leaves_no_traces(
     mock_pricing = MagicMock(spec=PricingService)
     mock_pricing.get_price = AsyncMock(return_value=fixed_quote)
 
-    risk_service = RiskGuardianService(pricing_service=mock_pricing)
+    risk_service = RiskGuardianService(
+        pricing_service=mock_pricing,
+        audit_session_factory=db_session_factory,
+    )
     service = TradingService(risk_service=risk_service)
 
     # Patch create_transaction to raise an unexpected runtime error
@@ -236,7 +242,10 @@ async def test_concurrent_orders_exposure_serialized_by_row_lock(
     mock_pricing = MagicMock(spec=PricingService)
     mock_pricing.get_price = AsyncMock(return_value=fixed_quote)
 
-    risk_service = RiskGuardianService(pricing_service=mock_pricing)
+    risk_service = RiskGuardianService(
+        pricing_service=mock_pricing,
+        audit_session_factory=db_session_factory,
+    )
     service = TradingService(risk_service=risk_service)
 
     ready_event = asyncio.Event()
@@ -320,7 +329,10 @@ async def test_concurrent_orders_idempotency_key_collision(
     mock_pricing = MagicMock(spec=PricingService)
     mock_pricing.get_price = AsyncMock(return_value=fixed_quote)
 
-    risk_service = RiskGuardianService(pricing_service=mock_pricing)
+    risk_service = RiskGuardianService(
+        pricing_service=mock_pricing,
+        audit_session_factory=db_session_factory,
+    )
     service = TradingService(risk_service=risk_service)
 
     idempotency_key = "idemp-collision-test-key"
@@ -403,7 +415,10 @@ async def test_concurrent_orders_trade_velocity_limit(
     mock_pricing = MagicMock(spec=PricingService)
     mock_pricing.get_price = AsyncMock(return_value=fixed_quote)
 
-    risk_service = RiskGuardianService(pricing_service=mock_pricing)
+    risk_service = RiskGuardianService(
+        pricing_service=mock_pricing,
+        audit_session_factory=db_session_factory,
+    )
     service = TradingService(risk_service=risk_service)
 
     total_tasks = 10
@@ -422,6 +437,7 @@ async def test_concurrent_orders_trade_velocity_limit(
     async def run_order():
         async with db_session_factory() as session:
             await synchronize()
+
             return await service.execute_buy(
                 user_id=user.id,
                 asset_id=trading_asset.id,
@@ -429,7 +445,6 @@ async def test_concurrent_orders_trade_velocity_limit(
                 price=Decimal("100.00000000"),
                 session=session,
             )
-
     results = await asyncio.wait_for(
         asyncio.gather(*(run_order() for _ in range(total_tasks)), return_exceptions=True),
         timeout=25.0,

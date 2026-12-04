@@ -400,6 +400,7 @@ class TradingService:
         asset_symbol = asset.symbol
 
         policy = await self.risk_repo.get_policy_for_user(user_id, session)
+        policy_snapshot = self.risk_service.snapshot_policy(policy)
 
         in_tx_fn = getattr(session, "in_transaction", None)
         if callable(in_tx_fn):
@@ -414,12 +415,14 @@ class TradingService:
         stage1_result = self.risk_service.evaluate_stage1(
             user_id=user_id,
             wallet_id=wallet_id,
-            asset=asset,
+            asset=None,
+            asset_id=asset_id,
+            asset_symbol=asset_symbol,
             quantity=quantity,
             submitted_price=price,
             submitted_notional=submitted_notional,
             quote=market_quote,
-            policy=policy,
+            policy=policy_snapshot,
             order_type="BUY",
         )
 
@@ -427,7 +430,7 @@ class TradingService:
             await self.risk_service.persist_blocked_audit(
                 user_id=user_id,
                 wallet_id=wallet_id,
-                asset_id=asset.id,
+                asset_id=asset_id,
                 order_type="BUY",
                 quantity=quantity,
                 submitted_price=price,
@@ -466,7 +469,7 @@ class TradingService:
                     submitted_price=price,
                     submitted_notional=submitted_notional,
                     market_quote=market_quote,
-                    policy=policy,
+                    policy=policy_snapshot,
                     session=session,
                     idempotency_key=idempotency_key,
                 )
@@ -726,6 +729,7 @@ class TradingService:
         asset_symbol = asset.symbol
 
         policy = await self.risk_repo.get_policy_for_user(user_id, session)
+        policy_snapshot = self.risk_service.snapshot_policy(policy)
 
         in_tx_fn = getattr(session, "in_transaction", None)
         if callable(in_tx_fn):
@@ -740,12 +744,14 @@ class TradingService:
         stage1_result = self.risk_service.evaluate_stage1(
             user_id=user_id,
             wallet_id=wallet_id,
-            asset=asset,
+            asset=None,
+            asset_id=asset_id,
+            asset_symbol=asset_symbol,
             quantity=quantity,
             submitted_price=price,
             submitted_notional=submitted_notional,
             quote=market_quote,
-            policy=policy,
+            policy=policy_snapshot,
             order_type="SELL",
         )
 
@@ -753,7 +759,7 @@ class TradingService:
             await self.risk_service.persist_blocked_audit(
                 user_id=user_id,
                 wallet_id=wallet_id,
-                asset_id=asset.id,
+                asset_id=asset_id,
                 order_type="SELL",
                 quantity=quantity,
                 submitted_price=price,
@@ -792,7 +798,7 @@ class TradingService:
                     submitted_price=price,
                     submitted_notional=submitted_notional,
                     market_quote=market_quote,
-                    policy=policy,
+                    policy=policy_snapshot,
                     session=session,
                     idempotency_key=idempotency_key,
                 )

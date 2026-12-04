@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, localcontext
 import logging
@@ -36,6 +37,21 @@ logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 
+@dataclass(frozen=True, slots=True)
+class RiskPolicySnapshot:
+    max_order_notional: Decimal
+    max_asset_exposure_pct: Decimal
+    daily_loss_limit: Decimal
+    max_trades_per_minute: int
+    consecutive_loss_threshold: int
+    cooldown_period_seconds: int
+    duplicate_order_window_seconds: int
+    max_price_deviation_pct: Decimal
+    max_quote_age_seconds: int
+    is_active: bool
+    is_global: bool
+
+
 # Immutable default system policy if none exists in database
 DEFAULT_SYSTEM_POLICY = RiskPolicy(
     is_global=True,
@@ -60,14 +76,46 @@ class RiskGuardianService:
         risk_repo: RiskRepository | None = None,
         trading_repo: TradingRepository | None = None,
         pricing_service: PricingService | None = None,
+        audit_session_factory: Any | None = None,
     ) -> None:
         self.risk_repo = risk_repo or RiskRepository()
         self.trading_repo = trading_repo or TradingRepository()
         self.pricing_service = pricing_service or PricingService()
+        self.audit_session_factory = (
+            audit_session_factory
+            if audit_session_factory is not None
+            else AsyncSessionLocal
+        )
 
     @staticmethod
-    def _effective_policy(policy: RiskPolicy | None) -> RiskPolicy:
-        return policy if policy is not None else DEFAULT_SYSTEM_POLICY
+    def snapshot_policy(
+        policy: RiskPolicy | RiskPolicySnapshot | None,
+    ) -> RiskPolicySnapshot:
+        if isinstance(policy, RiskPolicySnapshot):
+            return policy
+
+        effective_policy = (
+            policy if policy is not None else DEFAULT_SYSTEM_POLICY
+        )
+        return RiskPolicySnapshot(
+            max_order_notional=effective_policy.max_order_notional,
+            max_asset_exposure_pct=effective_policy.max_asset_exposure_pct,
+            daily_loss_limit=effective_policy.daily_loss_limit,
+            max_trades_per_minute=effective_policy.max_trades_per_minute,
+            consecutive_loss_threshold=effective_policy.consecutive_loss_threshold,
+            cooldown_period_seconds=effective_policy.cooldown_period_seconds,
+            duplicate_order_window_seconds=effective_policy.duplicate_order_window_seconds,
+            max_price_deviation_pct=effective_policy.max_price_deviation_pct,
+            max_quote_age_seconds=effective_policy.max_quote_age_seconds,
+            is_active=effective_policy.is_active,
+            is_global=effective_policy.is_global,
+        )
+
+    @staticmethod
+    def _effective_policy(
+        policy: RiskPolicy | RiskPolicySnapshot | None,
+    ) -> RiskPolicySnapshot:
+        return RiskGuardianService.snapshot_policy(policy)
 
     @staticmethod
     def _normalize_order_type(order_type: str) -> str:
@@ -177,13 +225,15 @@ class RiskGuardianService:
         self,
         user_id: UUID,
         wallet_id: UUID,
-        asset: Asset,
+        asset: Asset | None,
         quantity: Decimal,
         submitted_price: Decimal,
         submitted_notional: Decimal,
         quote: PriceResponse | None,
-        policy: RiskPolicy | None = None,
+        policy: RiskPolicy | RiskPolicySnapshot | None = None,
         order_type: str = "BUY",
+        asset_id: UUID | None = None,
+        asset_symbol: str | None = None,
     ) -> RiskEvaluationResult:
         """Stage 1: Pre-lock validation outside of database transactions.
 
@@ -192,6 +242,19 @@ class RiskGuardianService:
         2. Stale / Invalid Market Quote (quote age & finite positive price)
         3. Adverse Price Deviation (overpaying on BUY or underselling on SELL)
         """
+        if asset is None:
+            if asset_id is None or asset_symbol is None:
+                raise ValueError(
+                    "asset_id and asset_symbol are required when asset is None."
+                )
+            resolved_asset_id = asset_id
+            resolved_asset_symbol = asset_symbol
+        else:
+            resolved_asset_id = asset_id if asset_id is not None else asset.id
+            resolved_asset_symbol = (
+                asset_symbol if asset_symbol is not None else asset.symbol
+            )
+
         normalized_order_type = self._normalize_order_type(order_type)
         self._validate_positive_decimal(quantity, "Quantity")
         self._validate_positive_decimal(submitted_price, "Submitted price")
@@ -203,8 +266,8 @@ class RiskGuardianService:
         metadata: dict[str, Any] = {
             "user_id": str(user_id),
             "wallet_id": str(wallet_id),
-            "asset_id": str(asset.id),
-            "symbol": asset.symbol,
+            "asset_id": str(resolved_asset_id),
+            "symbol": resolved_asset_symbol,
             "order_type": normalized_order_type,
             "submitted_price": str(submitted_price),
             "submitted_notional": str(submitted_notional),
@@ -229,7 +292,7 @@ class RiskGuardianService:
                 RiskViolationDetail(
                     rule_name="StalePrice",
                     reason_code=RiskReasonCode.STALE_MARKET_PRICE.value,
-                    message=f"No market price quote available for symbol {asset.symbol}.",
+                    message=f"No market price quote available for symbol {resolved_asset_symbol}.",
                 )
             )
         else:
@@ -248,7 +311,7 @@ class RiskGuardianService:
                         rule_name="StalePrice",
                         reason_code=RiskReasonCode.STALE_MARKET_PRICE.value,
                         message=(
-                            f"Market quote for {asset.symbol} is stale ({quote_age:.1f}s old, "
+                            f"Market quote for {resolved_asset_symbol} is stale ({quote_age:.1f}s old, "
                             f"limit: {eff_policy.max_quote_age_seconds}s)."
                         ),
                         threshold=eff_policy.max_quote_age_seconds,
@@ -266,7 +329,7 @@ class RiskGuardianService:
                     RiskViolationDetail(
                         rule_name="StalePrice",
                         reason_code=RiskReasonCode.STALE_MARKET_PRICE.value,
-                        message=f"Invalid market price quote for symbol {asset.symbol}.",
+                        message=f"Invalid market price quote for symbol {resolved_asset_symbol}.",
                     )
                 )
             else:
@@ -323,7 +386,7 @@ class RiskGuardianService:
         submitted_price: Decimal,
         submitted_notional: Decimal,
         market_quote: PriceResponse,
-        policy: RiskPolicy | None,
+        policy: RiskPolicy | RiskPolicySnapshot | None,
         session: AsyncSession,
         idempotency_key: str | None = None,
     ) -> RiskEvaluationResult:
@@ -625,7 +688,7 @@ class RiskGuardianService:
             violated_rules=[v.reason_code for v in result.violations],
             risk_metadata=result.metadata,
         )
-        async with AsyncSessionLocal() as audit_session:
+        async with self.audit_session_factory() as audit_session:
             async with audit_session.begin():
                 audit_session.add(audit_record)
         return audit_record

@@ -31,6 +31,7 @@ def test_database_dependency_is_async_generator():
 def test_declarative_base_metadata():
     from src.models import (
         Asset,
+        LedgerAudit,
         PortfolioRiskAlert,
         PortfolioSnapshot,
         ProofCheckpoint,
@@ -49,16 +50,17 @@ def test_declarative_base_metadata():
         "transactions",
         "portfolio_snapshots",
         "portfolio_risk_alerts",
+        "ledger_audits",
         "risk_policies",
         "risk_audit_logs",
-        "proof_checkpoints",
-    }
+        "proof_checkpoints",    }
     assert User.__table__ in Base.metadata.tables.values()
     assert Asset.__table__ in Base.metadata.tables.values()
     assert Wallet.__table__ in Base.metadata.tables.values()
     assert Transaction.__table__ in Base.metadata.tables.values()
     assert PortfolioSnapshot.__table__ in Base.metadata.tables.values()
     assert PortfolioRiskAlert.__table__ in Base.metadata.tables.values()
+    assert LedgerAudit.__table__ in Base.metadata.tables.values()
     assert RiskPolicy.__table__ in Base.metadata.tables.values()
     assert RiskAuditLog.__table__ in Base.metadata.tables.values()
     assert ProofCheckpoint.__table__ in Base.metadata.tables.values()
@@ -98,5 +100,3 @@ async def test_database_session_lifecycle(monkeypatch):
 @pytest.mark.asyncio
 async def test_database_engine_disposal():
     await close_db_connection()
-
-
