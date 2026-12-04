@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from src.core.config import settings
-from src.models import Asset, Transaction, User, Wallet
+from src.models import Asset, User, Wallet
 
 
 TEST_DATABASE_NAME = "algotrade_pro_test"
@@ -68,7 +68,6 @@ async def trading_user(
 ) -> AsyncIterator[tuple[User, Wallet]]:
     """Create a unique user and wallet for a trading test."""
     user_id = uuid4()
-    wallet_id = None
 
     async with db_session_factory() as session:
         user = User(
@@ -86,7 +85,6 @@ async def trading_user(
         await session.commit()
         await session.refresh(user)
         await session.refresh(wallet)
-        wallet_id = wallet.id
 
     yield user, wallet
 

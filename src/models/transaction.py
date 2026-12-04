@@ -1,4 +1,4 @@
-﻿import uuid
+import uuid
 from datetime import datetime
 from decimal import Decimal
 
@@ -6,8 +6,10 @@ from sqlalchemy import (
     CheckConstraint,
     DateTime,
     ForeignKey,
+    Index,
     Numeric,
     String,
+    UniqueConstraint,
     Uuid,
     func,
 )
@@ -41,6 +43,16 @@ class Transaction(Base):
         CheckConstraint(
             "total_amount = quantity * price",
             name="total_amount_matches_quantity_price",
+        ),
+        UniqueConstraint(
+            "wallet_id",
+            "idempotency_key",
+            name="uq_transactions_wallet_idempotency_key",
+        ),
+        Index(
+            "ix_transactions_wallet_created_at",
+            "wallet_id",
+            "created_at",
         ),
     )
 
@@ -82,6 +94,11 @@ class Transaction(Base):
     total_amount: Mapped[Decimal] = mapped_column(
         Numeric(28, 8),
         nullable=False,
+    )
+
+    idempotency_key: Mapped[str | None] = mapped_column(
+        String(64),
+        nullable=True,
     )
 
     created_at: Mapped[datetime] = mapped_column(

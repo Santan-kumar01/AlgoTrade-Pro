@@ -1,15 +1,25 @@
-﻿from uuid import uuid4
+from uuid import uuid4
 from decimal import Decimal
 
 from src.core.exceptions import (
-    TradingEngineException,
-    WalletNotFoundError,
-    AssetNotFoundError,
+    AssetExposureExceededError,
     AssetInactiveError,
+    AssetNotFoundError,
+    ConsecutiveLossCooldownActiveError,
+    CurrencyMismatchError,
+    DailyLossLimitExceededError,
+    DuplicateOrderError,
     InsufficientFundsError,
     InsufficientHoldingsError,
-    CurrencyMismatchError,
     InvalidTradeAmountError,
+    OrderNotionalExceededError,
+    PriceDeviationExceededError,
+    RiskBlockedError,
+    RiskGuardianException,
+    StalePriceError,
+    TradingEngineException,
+    TradingFrequencyExceededError,
+    WalletNotFoundError,
 )
 
 
@@ -80,3 +90,51 @@ def test_base_exception_preserves_message_and_code():
     assert str(error) == "Test error"
     assert error.message == "Test error"
     assert error.error_code == "TEST_ERROR"
+
+
+def test_risk_guardian_exceptions():
+    base_err = RiskGuardianException("Risk check failure", "RISK_ERROR")
+    assert isinstance(base_err, TradingEngineException)
+    assert base_err.error_code == "RISK_ERROR"
+
+    blocked_err = RiskBlockedError(
+        message="Order blocked by risk check.",
+        violations=["ORDER_NOTIONAL_EXCEEDED"],
+        risk_metadata={"notional": "60000"},
+    )
+    assert isinstance(blocked_err, RiskGuardianException)
+    assert blocked_err.error_code == "RISK_ORDER_BLOCKED"
+    assert blocked_err.violations == ["ORDER_NOTIONAL_EXCEEDED"]
+    assert blocked_err.risk_metadata == {"notional": "60000"}
+
+    notional_err = OrderNotionalExceededError()
+    assert isinstance(notional_err, RiskBlockedError)
+    assert notional_err.error_code == "ORDER_NOTIONAL_EXCEEDED"
+
+    exposure_err = AssetExposureExceededError()
+    assert isinstance(exposure_err, RiskBlockedError)
+    assert exposure_err.error_code == "ASSET_EXPOSURE_EXCEEDED"
+
+    daily_loss_err = DailyLossLimitExceededError()
+    assert isinstance(daily_loss_err, RiskBlockedError)
+    assert daily_loss_err.error_code == "DAILY_LOSS_LIMIT_EXCEEDED"
+
+    velocity_err = TradingFrequencyExceededError()
+    assert isinstance(velocity_err, RiskBlockedError)
+    assert velocity_err.error_code == "TRADING_FREQUENCY_EXCEEDED"
+
+    cooldown_err = ConsecutiveLossCooldownActiveError()
+    assert isinstance(cooldown_err, RiskBlockedError)
+    assert cooldown_err.error_code == "CONSECUTIVE_LOSS_COOLDOWN_ACTIVE"
+
+    duplicate_err = DuplicateOrderError()
+    assert isinstance(duplicate_err, RiskBlockedError)
+    assert duplicate_err.error_code == "DUPLICATE_ORDER_DETECTED"
+
+    stale_price_err = StalePriceError()
+    assert isinstance(stale_price_err, RiskBlockedError)
+    assert stale_price_err.error_code == "STALE_MARKET_PRICE"
+
+    deviation_err = PriceDeviationExceededError()
+    assert isinstance(deviation_err, RiskBlockedError)
+    assert deviation_err.error_code == "PRICE_DEVIATION_EXCEEDED"
