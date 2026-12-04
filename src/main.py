@@ -3,6 +3,7 @@
 from src.api.auth import router as auth_router
 from src.api.portfolio import router as portfolio_router
 from src.api.pricing import router as pricing_router
+from src.api.proof import router as proof_router
 from src.api.trading import router as trading_router
 from src.api.wallet import router as wallet_router
 from src.core.config import settings
@@ -19,6 +20,7 @@ app.include_router(wallet_router, prefix="/api/v1")
 app.include_router(portfolio_router, prefix="/api/v1")
 app.include_router(trading_router, prefix="/api/v1")
 app.include_router(pricing_router, prefix="/api/v1")
+app.include_router(proof_router, prefix="/api/v1")
 app.include_router(websocket_router)
 
 
