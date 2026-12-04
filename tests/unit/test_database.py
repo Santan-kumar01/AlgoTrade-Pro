@@ -46,6 +46,7 @@ def test_declarative_base_metadata():
         "transactions",
         "portfolio_snapshots",
         "portfolio_risk_alerts",
+        "ledger_audits",
     }
     assert User.__table__ in Base.metadata.tables.values()
     assert Asset.__table__ in Base.metadata.tables.values()
@@ -89,5 +90,6 @@ async def test_database_session_lifecycle(monkeypatch):
 @pytest.mark.asyncio
 async def test_database_engine_disposal():
     await close_db_connection()
+
 
 
