@@ -4,6 +4,7 @@ from datetime import datetime
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
+    func,
     ForeignKey,
     Integer,
     JSON,
@@ -71,7 +72,7 @@ class LedgerAudit(TimestampMixin, Base):
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
-        server_default=text("CURRENT_TIMESTAMP"),
+        server_default=func.now(),
     )
 
     completed_at: Mapped[datetime | None] = mapped_column(
