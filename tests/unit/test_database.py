@@ -37,6 +37,7 @@ def test_declarative_base_metadata():
         ProofCheckpoint,
         RiskAuditLog,
         RiskPolicy,
+        TradeCostAnalysis,
         Transaction,
         User,
         Wallet,
@@ -53,7 +54,9 @@ def test_declarative_base_metadata():
         "ledger_audits",
         "risk_policies",
         "risk_audit_logs",
-        "proof_checkpoints",    }
+        "proof_checkpoints",
+        "trade_cost_analyses",
+    }
     assert User.__table__ in Base.metadata.tables.values()
     assert Asset.__table__ in Base.metadata.tables.values()
     assert Wallet.__table__ in Base.metadata.tables.values()
@@ -64,6 +67,7 @@ def test_declarative_base_metadata():
     assert RiskPolicy.__table__ in Base.metadata.tables.values()
     assert RiskAuditLog.__table__ in Base.metadata.tables.values()
     assert ProofCheckpoint.__table__ in Base.metadata.tables.values()
+    assert TradeCostAnalysis.__table__ in Base.metadata.tables.values()
 
 
 @pytest.mark.asyncio

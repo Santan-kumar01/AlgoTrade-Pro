@@ -4,6 +4,19 @@ from src.schemas.auth import (
     UserRegister,
     UserResponse,
 )
+from src.schemas.execution import (
+    ExecutionSimulationRequest,
+    ExecutionSimulationResult,
+    ExecutionStatus,
+    MarketMicrostructureParams,
+    TradeCostAnalysisBreakdown,
+)
+from src.schemas.trade_cost_analysis import (
+    SimulationCreateRequest,
+    TradeCostAnalysisListResponse,
+    TradeCostAnalysisRecordResponse,
+    TradeCostAnalysisRecordType,
+)
 from src.schemas.portfolio import (
     CurrencyAnalyticsResponse,
     MarketPriceInput,
@@ -57,6 +70,10 @@ __all__ = [
     "BuyOrderRequest",
     "CheckpointPayload",
     "CurrencyAnalyticsResponse",
+    "ExecutionSimulationRequest",
+    "ExecutionSimulationResult",
+    "ExecutionStatus",
+    "MarketMicrostructureParams",
     "MarketPriceInput",
     "LedgerAuditListResponse",
     "LedgerAuditResponse",
@@ -85,9 +102,14 @@ __all__ = [
     "RiskReasonCode",
     "RiskViolationDetail",
     "SellOrderRequest",
+    "SimulationCreateRequest",
     "TokenResponse",
     "TradeHistoryItemResponse",
     "TradeHistoryResponse",
+    "TradeCostAnalysisBreakdown",
+    "TradeCostAnalysisListResponse",
+    "TradeCostAnalysisRecordResponse",
+    "TradeCostAnalysisRecordType",
     "TradeResponse",
     "TradeType",
     "UserLogin",
