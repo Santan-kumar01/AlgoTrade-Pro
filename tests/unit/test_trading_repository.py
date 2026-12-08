@@ -409,3 +409,67 @@ async def test_get_transaction_history_with_identical_start_and_end_at():
     assert "transactions.created_at >=" in compiled
     assert "transactions.created_at <=" in compiled
 
+
+@pytest.mark.asyncio
+async def test_count_transactions_for_wallet_returns_count():
+    wallet_id = uuid4()
+
+    session = MagicMock()
+    result = MagicMock()
+    result.scalar_one.return_value = 5
+    session.execute = AsyncMock(return_value=result)
+
+    repository = TradingRepository()
+
+    count = await repository.count_transactions_for_wallet(
+        wallet_id,
+        session,
+    )
+
+    assert count == 5
+    statement = session.execute.await_args.args[0]
+    assert isinstance(statement, Select)
+    session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_has_duplicate_previous_hash_detects_fork():
+    wallet_id = uuid4()
+
+    session = MagicMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = "a" * 64
+    session.execute = AsyncMock(return_value=result)
+
+    repository = TradingRepository()
+
+    has_fork = await repository.has_duplicate_previous_hash(
+        wallet_id,
+        session,
+    )
+
+    assert has_fork is True
+    statement = session.execute.await_args.args[0]
+    assert isinstance(statement, Select)
+    session.execute.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_has_duplicate_previous_hash_returns_false_without_fork():
+    wallet_id = uuid4()
+
+    session = MagicMock()
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = None
+    session.execute = AsyncMock(return_value=result)
+
+    repository = TradingRepository()
+
+    has_fork = await repository.has_duplicate_previous_hash(
+        wallet_id,
+        session,
+    )
+
+    assert has_fork is False
+    session.execute.assert_awaited_once()
+

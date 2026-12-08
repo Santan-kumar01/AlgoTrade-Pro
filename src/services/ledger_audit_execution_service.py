@@ -8,7 +8,10 @@ from src.models.ledger_audit import LedgerAudit
 from src.repositories.ledger_audit_repository import LedgerAuditRepository
 from src.repositories.trading_repository import TradingRepository
 from src.repositories.wallet_repository import WalletRepository
-from src.services.ledger_integrity_service import LedgerIntegrityService
+from src.services.ledger_integrity_service import (
+    GENESIS_HASH,
+    LedgerIntegrityService,
+)
 
 
 class LedgerAuditExecutionService:
@@ -48,14 +51,38 @@ class LedgerAuditExecutionService:
 
         await self._audit_repo.create(audit, session)
 
-        transactions = await self._trading_repo.get_transactions_for_wallet(
+        transaction_count = (
+            await self._trading_repo.count_transactions_for_wallet(
+                wallet_id,
+                session,
+            )
+        )
+
+        audit.transactions_checked = transaction_count
+
+        has_fork = await self._trading_repo.has_duplicate_previous_hash(
             wallet_id,
             session,
         )
 
-        audit.transactions_checked = len(transactions)
+        if has_fork:
+            chain_valid = False
+        else:
+            transactions = (
+                self._trading_repo.stream_transactions_for_wallet_chain(
+                    wallet_id,
+                    session,
+                    genesis_hash=GENESIS_HASH,
+                    max_transactions=transaction_count,
+                    batch_size=500,
+                )
+            )
 
-        chain_valid = LedgerIntegrityService.verify_chain(transactions)
+            chain_valid = await LedgerIntegrityService.verify_chain_stream(
+                transactions,
+                expected_wallet_id=wallet_id,
+                expected_count=transaction_count,
+            )
 
         if chain_valid:
             audit.status = "passed"

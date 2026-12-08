@@ -45,6 +45,11 @@ def build_chain(wallet_id, count=2):
     return transactions
 
 
+async def iter_transactions(transactions):
+    for transaction in transactions:
+        yield transaction
+
+
 def make_service(wallet=None, transactions=None):
     wallet_repo = MagicMock()
     wallet_repo.get_wallet_for_update = AsyncMock(
@@ -52,8 +57,16 @@ def make_service(wallet=None, transactions=None):
     )
 
     trading_repo = MagicMock()
-    trading_repo.get_transactions_for_wallet = AsyncMock(
-        return_value=transactions or []
+    trading_repo.count_transactions_for_wallet = AsyncMock(
+        return_value=len(transactions or [])
+    )
+    trading_repo.has_duplicate_previous_hash = AsyncMock(
+        return_value=False
+    )
+    trading_repo.stream_transactions_for_wallet_chain = MagicMock(
+        side_effect=lambda *args, **kwargs: iter_transactions(
+            transactions or []
+        )
     )
 
     audit_repo = MagicMock()
@@ -102,10 +115,15 @@ async def test_valid_chain_creates_passed_audit():
         wallet_id,
         session,
     )
-    trading_repo.get_transactions_for_wallet.assert_awaited_once_with(
+    trading_repo.count_transactions_for_wallet.assert_awaited_once_with(
         wallet_id,
         session,
     )
+    trading_repo.has_duplicate_previous_hash.assert_awaited_once_with(
+        wallet_id,
+        session,
+    )
+    trading_repo.stream_transactions_for_wallet_chain.assert_called_once()
     audit_repo.create.assert_awaited_once()
 
     assert audit.wallet_id == wallet_id
@@ -256,7 +274,7 @@ async def test_repository_error_propagates_to_caller():
         [],
     )
 
-    trading_repo.get_transactions_for_wallet.side_effect = RuntimeError(
+    trading_repo.count_transactions_for_wallet.side_effect = RuntimeError(
         "Database connection failed"
     )
 
@@ -296,6 +314,68 @@ async def test_audit_creation_error_prevents_transaction_retrieval():
             session=session,
         )
 
-    trading_repo.get_transactions_for_wallet.assert_not_awaited()
+    trading_repo.count_transactions_for_wallet.assert_not_awaited()
+    trading_repo.has_duplicate_previous_hash.assert_not_awaited()
+    trading_repo.stream_transactions_for_wallet_chain.assert_not_called()
     session.commit.assert_not_called()
     session.rollback.assert_not_called()
+
+@pytest.mark.asyncio
+async def test_forked_ledger_creates_failed_audit_without_streaming():
+    wallet_id = uuid4()
+    wallet = Wallet(
+        id=wallet_id,
+        user_id=uuid4(),
+        balance=Decimal("1000.00"),
+        currency="USD",
+    )
+    transactions = build_chain(wallet_id, 2)
+    transactions[1].previous_hash = transactions[0].previous_hash
+
+    service, _, trading_repo, _, session = make_service(
+        wallet,
+        transactions,
+    )
+    trading_repo.has_duplicate_previous_hash.return_value = True
+
+    audit = await service.execute_audit(
+        wallet_id=wallet_id,
+        session=session,
+    )
+
+    assert audit.status == "failed"
+    assert audit.transactions_checked == 2
+    assert audit.failure_details is not None
+    trading_repo.has_duplicate_previous_hash.assert_awaited_once()
+    trading_repo.stream_transactions_for_wallet_chain.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_disconnected_ledger_creates_failed_audit():
+    wallet_id = uuid4()
+    wallet = Wallet(
+        id=wallet_id,
+        user_id=uuid4(),
+        balance=Decimal("1000.00"),
+        currency="USD",
+    )
+    transactions = build_chain(wallet_id, 2)
+
+    service, _, trading_repo, _, session = make_service(
+        wallet,
+        transactions,
+    )
+    trading_repo.stream_transactions_for_wallet_chain.side_effect = (
+        lambda *args, **kwargs: iter_transactions(transactions[:1])
+    )
+
+    audit = await service.execute_audit(
+        wallet_id=wallet_id,
+        session=session,
+    )
+
+    assert audit.status == "failed"
+    assert audit.transactions_checked == 2
+    assert audit.failure_details is not None
+    trading_repo.stream_transactions_for_wallet_chain.assert_called_once()
+
