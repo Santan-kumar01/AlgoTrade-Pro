@@ -1,9 +1,11 @@
-﻿from datetime import datetime
+from collections.abc import AsyncIterator
+from datetime import datetime
 from decimal import Decimal
 from uuid import UUID
 
-from sqlalchemy import case, func, select
+from sqlalchemy import and_, case, func, literal, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from src.models import Asset, Transaction
 
@@ -128,6 +130,117 @@ class TradingRepository:
         session.add(transaction)
         return transaction
 
+    async def count_transactions_for_wallet(
+        self,
+        wallet_id: UUID,
+        session: AsyncSession,
+    ) -> int:
+        """Count all transactions belonging to a wallet."""
+
+        statement = (
+            select(func.count())
+            .select_from(Transaction)
+            .where(Transaction.wallet_id == wallet_id)
+        )
+
+        result = await session.execute(statement)
+        return result.scalar_one()
+
+    async def has_duplicate_previous_hash(
+        self,
+        wallet_id: UUID,
+        session: AsyncSession,
+    ) -> bool:
+        """Detect forks by checking duplicate predecessor hashes."""
+
+        statement = (
+            select(Transaction.previous_hash)
+            .where(Transaction.wallet_id == wallet_id)
+            .group_by(Transaction.previous_hash)
+            .having(func.count() > 1)
+            .limit(1)
+        )
+
+        result = await session.execute(statement)
+        return result.scalar_one_or_none() is not None
+    async def stream_transactions_for_wallet_chain(
+        self,
+        wallet_id: UUID,
+        session: AsyncSession,
+        *,
+        genesis_hash: str,
+        max_transactions: int,
+        batch_size: int = 500,
+    ) -> AsyncIterator[Transaction]:
+        """Stream a wallet chain in predecessor-to-successor order."""
+
+        if max_transactions < 0:
+            raise ValueError("max_transactions cannot be negative.")
+
+        if batch_size < 1:
+            raise ValueError("batch_size must be greater than zero.")
+
+        if max_transactions == 0:
+            return
+
+        chain = (
+            select(
+                Transaction.id.label("transaction_id"),
+                literal(1).label("depth"),
+            )
+            .where(
+                Transaction.wallet_id == wallet_id,
+                Transaction.previous_hash == genesis_hash,
+            )
+            .cte("ledger_chain", recursive=True)
+        )
+
+        parent = aliased(Transaction)
+        child = aliased(Transaction)
+
+        recursive_term = (
+            select(
+                child.id.label("transaction_id"),
+                (chain.c.depth + 1).label("depth"),
+            )
+            .select_from(chain)
+            .join(
+                parent,
+                parent.id == chain.c.transaction_id,
+            )
+            .join(
+                child,
+                and_(
+                    child.wallet_id == wallet_id,
+                    child.previous_hash == parent.transaction_hash,
+                ),
+            )
+            .where(chain.c.depth < max_transactions)
+        )
+
+        chain = chain.union_all(recursive_term)
+
+        statement = (
+            select(Transaction)
+            .join(
+                chain,
+                Transaction.id == chain.c.transaction_id,
+            )
+            .where(Transaction.wallet_id == wallet_id)
+            .order_by(chain.c.depth.asc())
+            .execution_options(
+                stream_results=True,
+                yield_per=batch_size,
+            )
+        )
+
+        result = await session.stream_scalars(statement)
+
+        try:
+            async for transaction in result:
+                yield transaction
+        finally:
+            await result.close()
     async def get_transactions_for_wallet(
         self,
         wallet_id: UUID,

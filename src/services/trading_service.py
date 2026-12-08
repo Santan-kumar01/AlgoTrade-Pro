@@ -115,6 +115,20 @@ class TradingService:
 
         transaction.created_at = datetime.now(timezone.utc)
 
+        # Normalize numeric values to the database's fixed 8-decimal scale.
+        quantum = Decimal("0.00000001")
+
+        for field_name in ("quantity", "price", "total_amount"):
+            value = getattr(transaction, field_name)
+            normalized_value = value.quantize(quantum)
+
+            if normalized_value != value:
+                raise InvalidTradeAmountError(
+                    f"{field_name} must have at most 8 decimal places."
+                )
+
+            setattr(transaction, field_name, normalized_value)
+
         LedgerIntegrityService.prepare_transaction(
             transaction,
             previous_hash,

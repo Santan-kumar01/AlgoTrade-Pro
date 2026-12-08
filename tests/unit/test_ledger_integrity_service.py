@@ -115,3 +115,101 @@ def test_verify_chain_rejects_transactions_from_multiple_wallets():
 
 def test_verify_chain_accepts_empty_ledger():
     assert LedgerIntegrityService.verify_chain([]) is True
+
+async def make_transaction_stream(transactions):
+    for transaction in transactions:
+        yield transaction
+
+
+async def test_verify_chain_stream_accepts_valid_chain():
+    wallet_id = uuid4()
+    first = create_transaction(GENESIS_HASH, wallet_id=wallet_id)
+    second = create_transaction(first.transaction_hash, wallet_id=wallet_id)
+    third = create_transaction(second.transaction_hash, wallet_id=wallet_id)
+
+    result = await LedgerIntegrityService.verify_chain_stream(
+        make_transaction_stream([first, second, third]),
+        expected_wallet_id=wallet_id,
+        expected_count=3,
+    )
+
+    assert result is True
+
+
+async def test_verify_chain_stream_accepts_empty_ledger():
+    result = await LedgerIntegrityService.verify_chain_stream(
+        make_transaction_stream([]),
+        expected_wallet_id=uuid4(),
+        expected_count=0,
+    )
+
+    assert result is True
+
+
+async def test_verify_chain_stream_rejects_tampered_transaction():
+    wallet_id = uuid4()
+    first = create_transaction(GENESIS_HASH, wallet_id=wallet_id)
+    first.quantity = Decimal("9.00000000")
+
+    result = await LedgerIntegrityService.verify_chain_stream(
+        make_transaction_stream([first]),
+        expected_wallet_id=wallet_id,
+        expected_count=1,
+    )
+
+    assert result is False
+
+
+async def test_verify_chain_stream_rejects_wrong_wallet():
+    wallet_id = uuid4()
+    first = create_transaction(GENESIS_HASH, wallet_id=uuid4())
+
+    result = await LedgerIntegrityService.verify_chain_stream(
+        make_transaction_stream([first]),
+        expected_wallet_id=wallet_id,
+        expected_count=1,
+    )
+
+    assert result is False
+
+
+async def test_verify_chain_stream_rejects_broken_previous_hash():
+    wallet_id = uuid4()
+    first = create_transaction(GENESIS_HASH, wallet_id=wallet_id)
+    second = create_transaction("a" * 64, wallet_id=wallet_id)
+
+    result = await LedgerIntegrityService.verify_chain_stream(
+        make_transaction_stream([first, second]),
+        expected_wallet_id=wallet_id,
+        expected_count=2,
+    )
+
+    assert result is False
+
+
+async def test_verify_chain_stream_rejects_incomplete_stream():
+    wallet_id = uuid4()
+    first = create_transaction(GENESIS_HASH, wallet_id=wallet_id)
+
+    result = await LedgerIntegrityService.verify_chain_stream(
+        make_transaction_stream([first]),
+        expected_wallet_id=wallet_id,
+        expected_count=2,
+    )
+
+    assert result is False
+
+
+async def test_verify_chain_stream_rejects_excess_transactions():
+    wallet_id = uuid4()
+    first = create_transaction(GENESIS_HASH, wallet_id=wallet_id)
+    second = create_transaction(first.transaction_hash, wallet_id=wallet_id)
+
+    result = await LedgerIntegrityService.verify_chain_stream(
+        make_transaction_stream([first, second]),
+        expected_wallet_id=wallet_id,
+        expected_count=1,
+    )
+
+    assert result is False
+
