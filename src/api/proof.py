@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,17 +13,21 @@ from src.core.exceptions import (
     InvalidCheckpointSequenceError,
     ProofOfTradeError,
     ProofSigningConfigurationError,
+    TransactionNotFoundError,
     WalletNotFoundError,
 )
 from src.models import User
 from src.repositories.proof_checkpoint_repository import ProofCheckpointRepository
 from src.repositories.wallet_repository import WalletRepository
 from src.schemas import (
+    LedgerVerificationResponse,
     ProofCheckpointGenerateRequest,
     ProofCheckpointResponse,
     ProofCheckpointVerificationResponse,
+    TradeVerificationResponse,
 )
 from src.services.proof_checkpoint_service import ProofCheckpointService
+from src.services.proof_verification_service import ProofVerificationService
 
 router = APIRouter(prefix="/proof", tags=["Proof of Trade"])
 
@@ -41,6 +45,11 @@ def get_proof_checkpoint_repository() -> ProofCheckpointRepository:
 def get_proof_checkpoint_service() -> ProofCheckpointService:
     """Dependency provider for ProofCheckpointService."""
     return ProofCheckpointService()
+
+
+def get_proof_verification_service() -> ProofVerificationService:
+    """Dependency provider for ProofVerificationService."""
+    return ProofVerificationService()
 
 
 @router.post(
@@ -184,4 +193,104 @@ async def verify_proof_checkpoint(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to verify Proof-of-Trade checkpoint.",
+        ) from exc
+
+
+@router.get(
+    "/trades/{transaction_id}/verify",
+    response_model=TradeVerificationResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Verify individual trade integrity and hash-chain linkage",
+)
+async def verify_trade_record(
+    transaction_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    wallet_repo: WalletRepository = Depends(get_wallet_repository),
+    proof_verification_service: ProofVerificationService = Depends(
+        get_proof_verification_service
+    ),
+) -> TradeVerificationResponse:
+    """Verify a single trade belonging to the authenticated user's wallet."""
+    try:
+        wallet = await wallet_repo.get_wallet_by_user_id(current_user.id, db)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to verify trade record.",
+        ) from exc
+
+    if wallet is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transaction not found.",
+        )
+
+    try:
+        return await proof_verification_service.verify_trade(
+            transaction_id=transaction_id,
+            wallet_id=wallet.id,
+            session=db,
+        )
+    except TransactionNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Transaction not found.",
+        ) from exc
+    except ProofSigningConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proof-of-Trade signing service is unavailable.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to verify trade record.",
+        ) from exc
+
+
+@router.get(
+    "/ledger/verify",
+    response_model=LedgerVerificationResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Verify wallet ledger hash chain and all checkpoints",
+)
+async def verify_wallet_ledger(
+    wallet_id: UUID | None = Query(default=None),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    wallet_repo: WalletRepository = Depends(get_wallet_repository),
+    proof_verification_service: ProofVerificationService = Depends(
+        get_proof_verification_service
+    ),
+) -> LedgerVerificationResponse:
+    """Verify full transaction hash-chain and checkpoint integrity for the user's wallet."""
+    try:
+        wallet = await wallet_repo.get_wallet_by_user_id(current_user.id, db)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to verify wallet ledger.",
+        ) from exc
+
+    if wallet is None or (wallet_id is not None and wallet.id != wallet_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Wallet not found.",
+        )
+
+    try:
+        return await proof_verification_service.verify_ledger(
+            wallet_id=wallet.id,
+            session=db,
+        )
+    except ProofSigningConfigurationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Proof-of-Trade signing service is unavailable.",
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to verify wallet ledger.",
         ) from exc

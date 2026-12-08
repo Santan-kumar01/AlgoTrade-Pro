@@ -77,3 +77,59 @@ class ProofCheckpointVerificationResponse(BaseModel):
     payload_hash_valid: bool
     ledger_chain_valid: bool | None = None
     reason: str | None = None
+
+
+TamperFindingType = Literal[
+    "MODIFIED_RECORD",
+    "DELETED_OR_MISSING_RECORD",
+    "REORDERED_RECORD",
+    "BROKEN_HASH_CHAIN",
+    "INVALID_SIGNATURE",
+    "INVALID_PAYLOAD_HASH",
+    "INCONSISTENT_CHECKPOINT",
+    "SEQUENCE_GAP",
+    "INVALID_CHECKPOINT_RANGE",
+]
+
+
+class TamperFinding(BaseModel):
+    """Structured tamper-detection finding identifying affected records or checkpoints."""
+
+    code: TamperFindingType
+    message: str
+    transaction_id: UUID | None = None
+    checkpoint_id: UUID | None = None
+    sequence_number: int | None = None
+
+
+class TradeVerificationResponse(BaseModel):
+    """Read-only cryptographic verification result for an individual trade record."""
+
+    transaction_id: UUID
+    wallet_id: UUID
+    is_valid: bool
+    hash_valid: bool
+    chain_link_valid: bool
+    chronological_order_valid: bool
+    expected_hash: str | None = None
+    actual_hash: str | None = None
+    previous_hash: str | None = None
+    checkpoint_id: UUID | None = None
+    checkpoint_sequence_number: int | None = None
+    checkpoint_valid: bool | None = None
+    findings: list[TamperFinding] = Field(default_factory=list)
+    reason: str | None = None
+
+
+class LedgerVerificationResponse(BaseModel):
+    """Read-only verification summary across a wallet's transaction ledger and checkpoints."""
+
+    wallet_id: UUID
+    is_valid: bool
+    ledger_chain_valid: bool
+    checkpoints_valid: bool
+    transactions_checked: int = Field(ge=0)
+    checkpoints_checked: int = Field(ge=0)
+    latest_checkpoint_sequence: int | None = None
+    findings: list[TamperFinding] = Field(default_factory=list)
+    reason: str | None = None

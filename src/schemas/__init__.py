@@ -33,10 +33,14 @@ from src.schemas.risk import (
 )
 from src.schemas.proof import (
     CheckpointPayload,
+    LedgerVerificationResponse,
     ProofCheckpointCreate,
     ProofCheckpointGenerateRequest,
     ProofCheckpointResponse,
     ProofCheckpointVerificationResponse,
+    TamperFinding,
+    TamperFindingType,
+    TradeVerificationResponse,
 )
 from src.schemas.trading import (
     BuyOrderRequest,
@@ -57,6 +61,7 @@ __all__ = [
     "BuyOrderRequest",
     "CheckpointPayload",
     "CurrencyAnalyticsResponse",
+    "LedgerVerificationResponse",
     "MarketPriceInput",
     "LedgerAuditListResponse",
     "LedgerAuditResponse",
@@ -85,11 +90,14 @@ __all__ = [
     "RiskReasonCode",
     "RiskViolationDetail",
     "SellOrderRequest",
+    "TamperFinding",
+    "TamperFindingType",
     "TokenResponse",
     "TradeHistoryItemResponse",
     "TradeHistoryResponse",
     "TradeResponse",
     "TradeType",
+    "TradeVerificationResponse",
     "UserLogin",
     "UserRegister",
     "UserResponse",
